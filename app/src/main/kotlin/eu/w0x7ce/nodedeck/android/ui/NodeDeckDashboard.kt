@@ -1,6 +1,9 @@
 package eu.w0x7ce.nodedeck.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,7 +48,9 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -94,6 +100,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -221,6 +228,9 @@ fun NodeDeckDashboard(
         }
 
         // OLED Ultra-Low-Power Mode full-screen pure-black overlay
+        BackHandler(enabled = state.oledLowPowerMode) {
+            actions.toggleOledLowPower(false)
+        }
         if (state.oledLowPowerMode) {
             OledLowPowerOverlay(
                 state = state,
@@ -486,8 +496,13 @@ private fun OledLowPowerOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(NodeDeckColors.PureBlack)
-            .clickable(enabled = true, onClick = {})
+            .pointerInput(onExit) {
+                detectTapGestures(
+                    onDoubleTap = { onExit() },
+                )
+            }
             .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(24.dp),
     ) {
         Column(
@@ -496,19 +511,19 @@ private fun OledLowPowerOverlay(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "NODEDECK · OLED ULTRA LOW POWER",
+                text = "NODEDECK · OLED 低功耗监控",
                 style = NodeDeckMono.Label,
-                color = NodeDeckColors.OledDimText,
+                color = Color(0xFF8FA3B8),
             )
             Text(
                 text = if (state.serviceRunning) "NODE ONLINE" else "NODE STANDBY",
                 style = NodeDeckMono.Large,
-                color = if (state.serviceRunning) Color(0xFF007A3D) else NodeDeckColors.OledDimText,
+                color = if (state.serviceRunning) NodeDeckColors.RoboticsEmerald else Color(0xFFB0BEC5),
             )
             Text(
                 text = "ws://${state.localIp}:${state.foxglovePort}",
                 style = NodeDeckMono.Medium,
-                color = NodeDeckColors.OledDimAccent,
+                color = NodeDeckColors.CyberTeal,
             )
             Text(
                 text = String.format(
@@ -519,22 +534,22 @@ private fun OledLowPowerOverlay(
                     state.foxgloveClients,
                 ),
                 style = NodeDeckMono.Small,
-                color = NodeDeckColors.OledDimText,
+                color = Color(0xFFA0B0C0),
             )
             if (state.recordingStatus.isRecording) {
                 Text(
                     text = "REC ${formatDurationMs(state.recordingStatus.durationMs)} · ${state.recordingStatus.messageCount} MSGS · ${formatBytes(state.recordingStatus.bytesWritten)}",
                     style = NodeDeckMono.Medium,
-                    color = Color(0xFF8C2032),
+                    color = Color(0xFFFF526F),
                 )
             }
             Text(
                 text = "PWR $batteryText · HW ${state.hardwareState.name}",
                 style = NodeDeckMono.Small,
-                color = NodeDeckColors.OledDimText,
+                color = Color(0xFFA0B0C0),
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             // Safety E-STOP remains accessible even in ultra-low-power mode
             OutlinedButton(
@@ -542,42 +557,63 @@ private fun OledLowPowerOverlay(
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(
                     width = 2.dp,
-                    color = if (state.estopActive) NodeDeckColors.EstopCrimson else Color(0xFF801025),
+                    color = if (state.estopActive) NodeDeckColors.EstopCrimson else Color(0xFFD50032),
                 ),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = if (state.estopActive) NodeDeckColors.EstopBannerBg else NodeDeckColors.PureBlack,
-                    contentColor = if (state.estopActive) NodeDeckColors.EstopCrimson else Color(0xFFB82540),
+                    contentColor = Color(0xFFFF4D6D),
                 ),
                 modifier = Modifier
-                    .fillMaxWidth(0.75f)
-                    .height(54.dp),
+                    .fillMaxWidth(0.82f)
+                    .height(56.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Warning,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (state.estopActive) "急停已激活 · 点击解除" else "E-STOP 急停",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
+            // High-visibility exit button on pure black OLED background
             OutlinedButton(
                 onClick = onExit,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color(0xFF222A33)),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, NodeDeckColors.CyberTeal),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = NodeDeckColors.PureBlack,
-                    contentColor = NodeDeckColors.OledDimText,
+                    containerColor = Color(0xFF0A141A),
+                    contentColor = NodeDeckColors.CyberTeal,
                 ),
+                modifier = Modifier
+                    .fillMaxWidth(0.82f)
+                    .height(52.dp),
             ) {
-                Text("退出 OLED 低功耗模式", fontSize = 12.sp)
+                Icon(
+                    imageVector = Icons.Filled.LightMode,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "退出 OLED 低功耗模式",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
             }
+
+            Text(
+                text = "也可双击屏幕任意处 / 系统返回键 / 音量键 立即退出",
+                fontSize = 12.sp,
+                color = Color(0xFF7D90A3),
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

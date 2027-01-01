@@ -63,7 +63,8 @@ class MainActivity : ComponentActivity() {
 
                 val attrs = window.attributes
                 val targetBrightness = if (uiState.oledLowPowerMode) {
-                    0.01f
+                    // Keep OLED pixels mostly #000000 OFF for power savings, while keeping text clearly legible
+                    0.18f
                 } else {
                     WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 }
@@ -162,6 +163,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        // Hardware escape hatch: volume keys immediately exit OLED low-power mode
+        if (controller.uiState.value.oledLowPowerMode &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            controller.toggleOledLowPower(false)
+            return true
+        }
         if (isGamepadEvent(event)) {
             val buttonIdx = mapGamepadButtonIndex(keyCode)
             if (buttonIdx >= 0) {
