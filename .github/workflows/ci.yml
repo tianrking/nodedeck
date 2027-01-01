@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  jvm-tests:
+    name: Pure-Kotlin Module Tests & Python Verifiers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run all 9 pure-Kotlin module test suites
+        run: |
+          ./gradlew :core-model:test :core-mcap:test :core-ai:test :core-lerobot:test \
+            :protocol-foxglove:test :protocol-mavlink:test :protocol-zenoh:test \
+            :hardware-link:test :hardware-servo:test --no-daemon
+      - name: Syntax-check Python companion tools
+        run: |
+          python3 -m py_compile tools/mcap_verify.py tools/parquet_verify.py tools/ros2_bridge/nodedeck_bridge.py
