@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NodeDeck</string>
+    <string name="notif_channel_name">NodeDeck 节点服务</string>
+    <string name="notif_action_estop">急停 E-STOP</string>
+    <string name="notif_action_stop">停止节点</string>
+</resources>

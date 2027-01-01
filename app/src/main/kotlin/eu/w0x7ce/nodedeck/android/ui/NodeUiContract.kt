@@ -41,6 +41,7 @@ data class NodeUiState(
     val estopActive: Boolean = false,
     val mountOrientation: MountOrientation = MountOrientation.PORTRAIT_UPRIGHT,
     val oledLowPowerMode: Boolean = false,
+    val selectedLanguageTag: String = "system",
 
     // Sensors & Vision
     val imuEnabled: Boolean = true,
@@ -146,6 +147,7 @@ interface NodeUiActions {
     fun triggerEstop()
     fun clearEstop()
     fun setMountOrientation(mount: MountOrientation)
+    fun setLanguageTag(tag: String)
     fun toggleOledLowPower(enabled: Boolean)
     fun setImuEnabled(enabled: Boolean)
     fun setGnssEnabled(enabled: Boolean)

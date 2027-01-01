@@ -12,11 +12,15 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import eu.w0x7ce.nodedeck.android.i18n.LocalStrings
+import eu.w0x7ce.nodedeck.android.i18n.NodeDeckLocaleRegistry
 import eu.w0x7ce.nodedeck.android.service.NodeRuntimeController
 import eu.w0x7ce.nodedeck.android.theme.NodeDeckTheme
 import eu.w0x7ce.nodedeck.android.ui.NodeDeckDashboard
@@ -86,17 +90,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            NodeDeckTheme {
-                NodeDeckDashboard(
-                    state = uiState,
-                    actions = controller,
-                    onRequestLocationPermission = { requestOptionalLocationPermission() },
-                    onPickOnnxModel = { onnxPicker.launch(arrayOf("*/*")) },
-                    onPickPoseModel = { posePicker.launch(arrayOf("*/*")) },
-                    onPickHandModel = { handPicker.launch(arrayOf("*/*")) },
-                    onBuyMonthly = { controller.launchMonthlyPurchase(this@MainActivity) },
-                    onBuyLifetime = { controller.launchLifetimePurchase(this@MainActivity) },
-                )
+            val activePack = remember(uiState.selectedLanguageTag) {
+                NodeDeckLocaleRegistry.resolve(uiState.selectedLanguageTag)
+            }
+            CompositionLocalProvider(LocalStrings provides activePack.strings) {
+                NodeDeckTheme {
+                    NodeDeckDashboard(
+                        state = uiState,
+                        actions = controller,
+                        onRequestLocationPermission = { requestOptionalLocationPermission() },
+                        onPickOnnxModel = { onnxPicker.launch(arrayOf("*/*")) },
+                        onPickPoseModel = { posePicker.launch(arrayOf("*/*")) },
+                        onPickHandModel = { handPicker.launch(arrayOf("*/*")) },
+                        onBuyMonthly = { controller.launchMonthlyPurchase(this@MainActivity) },
+                        onBuyLifetime = { controller.launchLifetimePurchase(this@MainActivity) },
+                    )
+                }
             }
         }
     }

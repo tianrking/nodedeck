@@ -105,6 +105,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import eu.w0x7ce.nodedeck.android.i18n.LocalStrings
 import eu.w0x7ce.nodedeck.android.theme.NodeDeckColors
 import eu.w0x7ce.nodedeck.android.theme.NodeDeckMono
 import eu.w0x7ce.nodedeck.core.bus.TopicStats
@@ -186,6 +187,14 @@ fun NodeDeckDashboard(
                     tonalElevation = 0.dp,
                 ) {
                     DashboardTab.entries.forEachIndexed { index, tab ->
+                        val s = LocalStrings.current
+                        val tabLabel = when (tab) {
+                            DashboardTab.OVERVIEW -> s.tabOverview
+                            DashboardTab.AI_VISION -> s.tabAiVision
+                            DashboardTab.PROTOCOLS -> s.tabProtocols
+                            DashboardTab.TELEOP -> s.tabTeleop
+                            DashboardTab.SETTINGS -> s.tabSettings
+                        }
                         val selected = selectedTab == index
                         NavigationBarItem(
                             selected = selected,
@@ -193,12 +202,12 @@ fun NodeDeckDashboard(
                             icon = {
                                 Icon(
                                     imageVector = tab.icon,
-                                    contentDescription = tab.titleZh,
+                                    contentDescription = tabLabel,
                                 )
                             },
                             label = {
                                 Text(
-                                    text = tab.titleZh,
+                                    text = tabLabel,
                                     fontSize = 11.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                 )
@@ -263,6 +272,7 @@ fun NodeDeckDashboard(
 
         // Explicit confirmation dialog to release latched E-STOP
         if (showReleaseEstopDialog) {
+            val s = LocalStrings.current
             AlertDialog(
                 onDismissRequest = { showReleaseEstopDialog = false },
                 containerColor = NodeDeckColors.CardSurface,
@@ -275,12 +285,8 @@ fun NodeDeckDashboard(
                         tint = NodeDeckColors.AmberWarning,
                     )
                 },
-                title = { Text("确认解除急停 (Release E-STOP)") },
-                text = {
-                    Text(
-                        "解除急停后，遥控摇杆、手柄及远程协议 (/cmd_vel) 将恢复向下位机输出速度指令。请确认机器人周围安全后再继续。",
-                    )
-                },
+                title = { Text(s.estopDialogTitle) },
+                text = { Text(s.estopDialogBody) },
                 confirmButton = {
                     Button(
                         onClick = {
@@ -292,12 +298,12 @@ fun NodeDeckDashboard(
                             contentColor = NodeDeckColors.PureBlack,
                         ),
                     ) {
-                        Text("确认解除", fontWeight = FontWeight.Bold)
+                        Text(s.estopDialogConfirm, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showReleaseEstopDialog = false }) {
-                        Text("保持急停", color = NodeDeckColors.TextPrimary)
+                        Text(s.cancel, color = NodeDeckColors.TextPrimary)
                     }
                 },
             )
@@ -398,7 +404,7 @@ private fun PersistentTelemetryTopBar(
         ) {
             Icon(
                 imageVector = Icons.Filled.DarkMode,
-                contentDescription = "OLED 低功耗模式",
+                contentDescription = LocalStrings.current.oledToggleDesc,
                 tint = if (state.oledLowPowerMode) NodeDeckColors.CyberTeal else NodeDeckColors.TextSecondary,
                 modifier = Modifier.size(18.dp),
             )
@@ -426,7 +432,7 @@ private fun PersistentTelemetryTopBar(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = if (state.estopActive) "已急停" else "E-STOP",
+                text = if (state.estopActive) LocalStrings.current.estopActiveLabel else LocalStrings.current.estopButton,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 13.sp,
                 letterSpacing = 0.5.sp,
@@ -470,7 +476,7 @@ private fun EstopFlashingBanner(
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = "急停已锁定 (E-STOP) · 速度指令已清零",
+                text = LocalStrings.current.estopBannerTitle,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
@@ -590,7 +596,7 @@ private fun OledLowPowerOverlay(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (state.estopActive) "急停已激活 · 点击解除" else "E-STOP 急停",
+                    text = if (state.estopActive) LocalStrings.current.oledEstopRelease else LocalStrings.current.oledEstopTrigger,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
                 )
@@ -618,14 +624,14 @@ private fun OledLowPowerOverlay(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "退出 OLED 低功耗模式",
+                    text = LocalStrings.current.oledExitButton,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                 )
             }
 
             Text(
-                text = "也可双击屏幕任意处 / 系统返回键 / 音量键 立即退出",
+                text = LocalStrings.current.oledExitHint,
                 fontSize = 12.sp,
                 color = Color(0xFF7D90A3),
                 textAlign = TextAlign.Center,
@@ -644,6 +650,7 @@ private fun OverviewTab(
     actions: NodeUiActions,
 ) {
     val clipboard = LocalClipboardManager.current
+    val s = LocalStrings.current
     var taskDesc by rememberSaveable { mutableStateOf(state.episodeTaskDescription) }
     val foxgloveUrl = "ws://${state.localIp}:${state.foxglovePort}"
     val httpDownloadUrl = "http://${state.localIp}:${state.httpDownloadPort}/"
@@ -655,7 +662,7 @@ private fun OverviewTab(
     ) {
         // 1. Node Runtime Control Card
         item {
-            GeekCard(title = "节点运行控制 (Node Runtime)") {
+            GeekCard(title = s.nodeRuntimeTitle) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -692,7 +699,7 @@ private fun OverviewTab(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (state.serviceRunning) "停止节点 (Stop)" else "启动节点 (Start)",
+                            text = if (state.serviceRunning) s.stopNode else s.startNode,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -710,7 +717,7 @@ private fun OverviewTab(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("息屏省电", color = NodeDeckColors.TextPrimary, fontSize = 12.sp)
+                        Text(s.oledLowPowerShort, color = NodeDeckColors.TextPrimary, fontSize = 12.sp)
                     }
                 }
 
@@ -749,18 +756,19 @@ private fun OverviewTab(
 
         // 2. Quick Connect Cards
         item {
-            GeekCard(title = "局域网快速连接 (LAN Quick Connect)") {
+            val s = LocalStrings.current
+            GeekCard(title = s.lanQuickConnect) {
                 CopyableEndpointRow(
-                    label = "Foxglove WebSocket (foxglove.websocket.v1)",
+                    label = s.foxgloveWsLabel,
                     url = foxgloveUrl,
-                    badge = "${state.foxgloveClients} 客户端",
+                    badge = String.format(Locale.US, s.clientsCountFmt, state.foxgloveClients),
                     onCopy = { clipboard.setText(AnnotatedString(foxgloveUrl)) },
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 CopyableEndpointRow(
-                    label = "HTTP .mcap / LeRobot .zip 离线下载",
+                    label = s.httpDownloadLabel,
                     url = httpDownloadUrl,
-                    badge = "${state.recordedFiles.size} 文件",
+                    badge = String.format(Locale.US, s.filesCountFmt, state.recordedFiles.size),
                     onCopy = { clipboard.setText(AnnotatedString(httpDownloadUrl)) },
                 )
             }
@@ -779,7 +787,7 @@ private fun OverviewTab(
         item {
             val rec = state.recordingStatus
             GeekCard(
-                title = "MCAP Episode 数据录包",
+                title = s.mcapCardTitle,
                 trailing = {
                     if (rec.isRecording) {
                         StatusPill(
@@ -789,7 +797,7 @@ private fun OverviewTab(
                         )
                     } else {
                         Text(
-                            text = "待录制",
+                            text = s.mcapIdle,
                             style = NodeDeckMono.Small,
                             color = NodeDeckColors.TextSecondary,
                         )
@@ -1932,6 +1940,7 @@ private fun SettingsTab(
     onBuyMonthly: () -> Unit = {},
     onBuyLifetime: () -> Unit = {},
 ) {
+    val s = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1939,8 +1948,11 @@ private fun SettingsTab(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 0. Language Selector (Registry-driven i18n)
+        LanguageSelectorCard(state = state, actions = actions)
+
         // 1. Mount Orientation Picker + REP-103 Legend
-        GeekCard(title = "手机安装朝向 (Mount Orientation · REP-103)") {
+        GeekCard(title = s.mountCardTitle) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2004,17 +2016,17 @@ private fun SettingsTab(
         }
 
         // 3. Sensor & Power Toggles
-        GeekCard(title = "传感器与功耗开关 (Sensors & Power)") {
+        GeekCard(title = s.sensorTogglesTitle) {
             SettingToggleRow(
-                title = "高频 IMU 采集 (200–400Hz)",
-                subtitle = "发布 /imu/data_raw 与 /imu/data_fused (CLOCK_BOOTTIME)",
+                title = s.imuToggleTitle,
+                subtitle = s.imuToggleSub,
                 checked = state.imuEnabled,
                 onCheckedChange = { actions.setImuEnabled(it) },
             )
             HorizontalDivider(color = NodeDeckColors.CardBorder, modifier = Modifier.padding(vertical = 8.dp))
             SettingToggleRow(
-                title = "可选 GNSS 卫星定位",
-                subtitle = "发布 /gnss/fix（开启时按需申请精确定位权限）",
+                title = s.gnssToggleTitle,
+                subtitle = s.gnssToggleSub,
                 checked = state.gnssEnabled,
                 onCheckedChange = { enabled ->
                     if (enabled) {
@@ -2025,8 +2037,8 @@ private fun SettingsTab(
             )
             HorizontalDivider(color = NodeDeckColors.CardBorder, modifier = Modifier.padding(vertical = 8.dp))
             SettingToggleRow(
-                title = "OLED 超低功耗监控模式",
-                subtitle = "全屏纯黑 #000000 + 最低亮度，保留状态与 E-STOP (3–5W 续航)",
+                title = s.oledToggleTitle,
+                subtitle = s.oledToggleSub,
                 checked = state.oledLowPowerMode,
                 onCheckedChange = { actions.toggleOledLowPower(it) },
             )
@@ -2042,7 +2054,7 @@ private fun SettingsTab(
 
         // 5. Privacy & Compliance Note
         GeekCard(
-            title = "隐私与合规说明 (Privacy & Local-First)",
+            title = s.privacyCardTitle,
             trailing = {
                 Icon(
                     imageVector = Icons.Filled.Security,
@@ -2053,9 +2065,7 @@ private fun SettingsTab(
             },
         ) {
             Text(
-                text = "• 100% 本地与局域网运行：所有视觉图像、IMU、里程计与 MCAP 录包均仅保存在设备本地或局域网内传输。\n" +
-                    "• 零云端上传 / 零遥测追踪：不接入任何第三方分析 SDK，不向公网服务器上传传感器数据。\n" +
-                    "• 最小化按需权限：相机、蓝牙串口与可选 GNSS 仅在用户主动启用对应机器人功能时使用。",
+                text = s.privacyBody,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
                 color = NodeDeckColors.TextSecondary,

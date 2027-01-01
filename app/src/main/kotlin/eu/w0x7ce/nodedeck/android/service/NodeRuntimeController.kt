@@ -22,6 +22,7 @@ import eu.w0x7ce.nodedeck.android.ai.OnnxYoloEngine
 import eu.w0x7ce.nodedeck.android.billing.BillingProManager
 import eu.w0x7ce.nodedeck.android.hardware.AndroidBleNusTransport
 import eu.w0x7ce.nodedeck.android.hardware.AndroidUsbSerialTransport
+import eu.w0x7ce.nodedeck.android.i18n.NodeDeckLocaleRegistry
 import eu.w0x7ce.nodedeck.android.sensor.SensorHub
 import eu.w0x7ce.nodedeck.android.ui.NodeUiActions
 import eu.w0x7ce.nodedeck.android.ui.NodeUiState
@@ -241,6 +242,7 @@ class NodeRuntimeController private constructor(
             foxglovePort = DEFAULT_FOXGLOVE_PORT,
             httpDownloadPort = DEFAULT_HTTP_PORT,
             recordedFiles = listRecordedFiles(),
+            selectedLanguageTag = NodeDeckLocaleRegistry.loadSelectedTag(appContext),
         ),
     )
     val uiState: StateFlow<NodeUiState> = _uiState.asStateFlow()
@@ -384,6 +386,11 @@ class NodeRuntimeController private constructor(
         _uiState.update { it.copy(mountOrientation = mount) }
         sensorHub.setMountOrientation(mount)
         visionEngine.setMountOrientation(mount)
+    }
+
+    override fun setLanguageTag(tag: String) {
+        NodeDeckLocaleRegistry.saveSelectedTag(appContext, tag)
+        _uiState.update { it.copy(selectedLanguageTag = tag) }
     }
 
     override fun toggleOledLowPower(enabled: Boolean) {
