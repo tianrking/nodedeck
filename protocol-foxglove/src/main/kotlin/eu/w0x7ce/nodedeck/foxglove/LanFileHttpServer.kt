@@ -289,7 +289,11 @@ class LanFileHttpServer(
 
     private fun isSupportedExtension(name: String): Boolean {
         val lower = name.lowercase(Locale.US)
-        return lower.endsWith(".mcap") || lower.endsWith(".json")
+        return lower.endsWith(".mcap") ||
+            lower.endsWith(".json") ||
+            lower.endsWith(".zip") ||
+            lower.endsWith(".mp4") ||
+            lower.endsWith(".parquet")
     }
 
     private fun buildBaseUrl(hostHeader: String?): String {
@@ -302,7 +306,7 @@ class LanFileHttpServer(
     private fun renderIndexHtml(files: List<ServedFileInfo>, baseUrl: String): String {
         val totalBytes = files.sumOf { it.sizeBytes }
         val rows = if (files.isEmpty()) {
-            """<tr><td colspan="4" class="empty">No .mcap or .json recordings found yet.</td></tr>"""
+            """<tr><td colspan="4" class="empty">No .mcap, .zip, .mp4, .parquet, or .json recordings found yet.</td></tr>"""
         } else {
             files.joinToString("\n") { file ->
                 val escapedName = escapeHtml(file.name)
@@ -311,7 +315,14 @@ class LanFileHttpServer(
                 val escapedCurl = escapeHtml(curlCmd)
                 val escapedAttrCurl = escapeHtml(curlCmd)
                 val formattedTime = ISO_FORMATTER.format(Instant.ofEpochMilli(file.lastModifiedMs))
-                val badge = if (file.name.lowercase(Locale.US).endsWith(".mcap")) "MCAP" else "JSON"
+                val lowerName = file.name.lowercase(Locale.US)
+                val badge = when {
+                    lowerName.endsWith(".mcap") -> "MCAP"
+                    lowerName.endsWith(".zip") -> "LEROBOT"
+                    lowerName.endsWith(".mp4") -> "MP4"
+                    lowerName.endsWith(".parquet") -> "PARQUET"
+                    else -> "JSON"
+                }
                 """
                 <tr>
                   <td>
