@@ -37,6 +37,50 @@
 
 ---
 
+## 实机截图与功能导览
+
+以下截图全部直接采集自 **Android 15 真机（NodeDeck v2.0.0）** 在线运行态（纯黑 OLED 低功耗界面，实时开启原始 + AI 标注双路图像与 H.264 视频推流）。
+
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/01-overview.png" width="100%" alt="总览页面" /><br/>
+      <b>1. 总览</b><br/>
+      <sub>启停节点、局域网连接、电量/GPS/气压遥测、MCAP 与 LeRobot v2.1 同步导出</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/02-ai-vision.png" width="100%" alt="AI视觉页面" /><br/>
+      <b>2. AI 视觉</b><br/>
+      <sub>原始+标注双路 JPEG/H.264、按需模型下载、YOLO11、MediaPipe、ArUco 与视觉伺服</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/03-protocols.png" width="100%" alt="协议页面" /><br/>
+      <b>3. 协议</b><br/>
+      <sub>Foxglove WS v1 (:8765)、HTTP 下载/MJPEG (:8766)、MAVLink v2 与 Zenoh 桥接</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/04-teleop.png" width="100%" alt="控车页面" /><br/>
+      <b>4. 控车与舵机</b><br/>
+      <sub>Wi-Fi UDP/TCP、USB-OTG、BLE、20Hz 虚拟摇杆、手柄 /joy、看门狗与总线舵机</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/05-settings.png" width="100%" alt="设置页面" /><br/>
+      <b>5. 设置与多语言</b><br/>
+      <sub>实时切换中英文、REP-103 装机姿态、ARCore/CameraX、Pro 订阅与隐私说明</sub>
+    </td>
+  </tr>
+</table>
+
+| 页面 | 核心功能说明 |
+|---|---|
+| **总览 (Overview)** | 一键启停后台节点、快速复制 Foxglove WS 与 HTTP 下载地址、实时监控 **电量/电压/电流/温度/热状态/存储 + GPS 经纬度与卫星数 + 气压高度**、MCAP Episode 录包、**LeRobot v2.1 `.parquet` + `.mp4` + `.zip` 一键导出**及**双机 NTP 同步开停录（UDP `:8767`）**。 |
+| **AI 视觉 (AI Vision)** | 独立开关 **原始图/视频**（`/camera/rgb/compressed`、`/h264`）与 **AI 识别叠加图/视频**（`/vision/image_annotated/compressed`、`/video_annotated/h264`），附实时帧计数和浏览器 MJPEG 预览地址；**APK 免内置权重，手机端按需下载 MediaPipe 官方 `.task` 或自定义 `.onnx` 直链**；支持 YOLO11+3D 深度融合、骨骼手势、纯 Kotlin ArUco 6-DoF 自测与闭环视觉伺服 `/cmd_vel`。 |
+| **协议 (Protocols)** | 独立配置 **Foxglove WebSocket v1**（支持双向反向 `/cmd_vel` 遥操）、**MAVLink v2**（UDP / TCP / 串口回调直连 PX4/ArduPilot/QGC）、**Zenoh**（`REST+SSE` / `LAN TCP` / `LAN UDP`，兼容 `nodedeck/` 与 ROS 2 `rt/` 命名空间）及本地录包浏览。 |
+| **控车与舵机 (Teleop)** | 支持 **Wi-Fi UDP/TCP、USB-OTG 串口、BLE UART、Loopback** 热切换；支持 JSON-Lines（ESP32/Arduino）与 Binary CRC16-CCITT（STM32）；20Hz 虚拟摇杆 + 蓝牙/USB 手柄 `/joy`（B 键急停）；速度限幅与 Watchdog 超时保护；实时串口 TX/RX 终端；**飞特 STS3215 / Dynamixel P2 总线舵机扫描、30Hz 轮询与滑块直控（急停自动断扭矩）**。 |
+| **设置与多语言 (Settings)** | 基于 `NodeDeckLocaleRegistry` 的**实时多语言切换**（跟随系统 / `English` / `简体中文`，零重启不断流）；4 种 REP-103 装机姿态 presets；ARCore → CameraX 降级策略；可选 GNSS 开关；清晰可读的 OLED 低功耗纯黑模式（按钮/双击/返回键/音量键 4 种秒退）；Google Play Billing v7 Pro 卡片与本地隐私声明。 |
+
+---
+
 ## 系统架构图
 
 ```mermaid

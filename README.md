@@ -36,6 +36,50 @@ Building or testing a mobile robot, open-source arm (**SO-ARM100 / LeRobot**), o
 
 ---
 
+## Screenshots & Feature Tour
+
+Captured directly from a real **Android 15** device running **NodeDeck v2.0.0** in pure-black OLED mode (`NODE ONLINE`, live dual raw + annotated image/video streams).
+
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/01-overview.png" width="100%" alt="Overview Tab" /><br/>
+      <b>1. Overview</b><br/>
+      <sub>Start/Stop Node, LAN endpoints, Battery/GNSS/Baro telemetry, MCAP &amp; LeRobot v2.1 sync export</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/02-ai-vision.png" width="100%" alt="AI Vision Tab" /><br/>
+      <b>2. AI Vision</b><br/>
+      <sub>Dual raw &amp; annotated JPEG/H.264 streams, on-demand model downloader, YOLO11, MediaPipe, ArUco &amp; Servo</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/03-protocols.png" width="100%" alt="Protocols Tab" /><br/>
+      <b>3. Protocols</b><br/>
+      <sub>Foxglove WS v1 (:8765), HTTP files/MJPEG (:8766), MAVLink v2 (PX4/ArduPilot) &amp; Zenoh bridge</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/04-teleop.png" width="100%" alt="Teleop Tab" /><br/>
+      <b>4. Teleop &amp; Hardware</b><br/>
+      <sub>Wi-Fi UDP/TCP, USB-OTG, BLE UART, 20Hz joystick, gamepad /joy, Watchdog &amp; Bus Servos</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/05-settings.png" width="100%" alt="Settings Tab" /><br/>
+      <b>5. Settings &amp; i18n</b><br/>
+      <sub>Live Language Switcher (en/zh-CN), REP-103 mounts, ARCore/CameraX fallback, Pro &amp; privacy</sub>
+    </td>
+  </tr>
+</table>
+
+| Tab | What You Can Do |
+|---|---|
+| **Overview** | One-tap node start/stop, copyable Foxglove WS & HTTP download URLs, live battery/voltage/current/temp/thermal/storage + GNSS + barometer telemetry, MCAP episode recording, **LeRobot v2.1 ZIP export** (`.parquet` + `.mp4` + `meta/`), and **multi-phone NTP sync** (`UDP :8767`). |
+| **AI Vision** | Independently toggle **Raw** (`/camera/rgb/compressed` & `/h264`) and **AI-Annotated** (`/vision/image_annotated/compressed` & `/video_annotated/h264`) streams with live counters and browser MJPEG links; **download official MediaPipe `.task` models or custom `.onnx` URLs on-demand** (zero weight bloat in APK); run YOLO11 + Depth3D, Pose-17/Hand-21 gestures, pure-Kotlin ArUco 6-DoF, and closed-loop Visual Servoing. |
+| **Protocols** | Independently configure **Foxglove WebSocket v1** (with bidirectional `clientPublish` for `/cmd_vel`), **MAVLink v2** (UDP/TCP/Serial callback), and **Zenoh** (`REST+SSE` / `LAN TCP` / `LAN UDP` with `nodedeck/` and ROS 2 `rt/` key profiles), plus browse recorded files. |
+| **Teleop & Hardware** | Hot-swap between **Wi-Fi UDP / TCP, USB-OTG Serial, BLE Nordic UART, and Loopback**; switch JSON-Lines (ESP32/Arduino) or Binary CRC16-CCITT (STM32); drive via 20 Hz virtual joystick or Bluetooth/USB gamepad (`/joy`); adjust Watchdog & speed clamps; inspect raw TX/RX logs; scan & control **Feetech STS3215 / Dynamixel P2** bus servos (auto torque-off on E-STOP). |
+| **Settings & i18n** | Instant registry-driven **Language Switcher** (`System` / `English` / `简体中文`, zero restart); 4 physical REP-103 mount presets; ARCore → CameraX fallback selector; optional GNSS toggle; OLED low-power mode (4 instant exit triggers: button, double-tap, back key, volume keys); Google Play Billing v7 Pro status; local-first privacy summary. |
+
+---
+
 ## System Architecture
 
 ```mermaid
