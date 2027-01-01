@@ -1,0 +1,10 @@
+# Core dependency for --mode foxglove (Foxglove WebSocket v1 client)
+websockets>=12.0
+
+# Optional: forward --mode zenoh-tcp / --mode foxglove streams into an Eclipse Zenoh session
+# eclipse-zenoh>=1.0.0
+
+# Optional: ROS 2 republishing uses `rclpy`, `std_msgs`, `sensor_msgs`, `geometry_msgs`,
+# `nav_msgs`, and `tf2_msgs` from your sourced ROS 2 environment (e.g. `source /opt/ros/jazzy/setup.bash`).
+#
+# Note: --mode mavlink and --mode zenoh-tcp (live inspector) work with Python 3 standard library alone.
