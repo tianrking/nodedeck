@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
@@ -76,9 +77,23 @@ import kotlin.math.sqrt
  * - In [VisionBackendMode.CAMERAX_ONLY], binds CameraX [ImageAnalysis] directly to the
  *   [LifecycleOwner] (e.g. `NodeForegroundService`).
  */
+data class VisionFramePacket(
+    val nv21: ByteArray,
+    val width: Int,
+    val height: Int,
+    val timestampNs: Long,
+    val cameraInfo: CameraInfoMsg,
+    val depthLittleEndian: ByteArray? = null,
+    val depthWidth: Int = 0,
+    val depthHeight: Int = 0,
+    val odom: OdometryMsg? = null,
+)
+
 class VisionCaptureEngine(
     private val context: Context,
     private val nodeBus: NodeBus,
+    private val onVisionFrame: ((VisionFramePacket) -> Unit)? = null,
+    private val onH264FrameCount: ((Long) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val mainExecutor = ContextCompat.getMainExecutor(appContext)
@@ -111,6 +126,30 @@ class VisionCaptureEngine(
     @Volatile private var lastCloudPublishNs: Long = 0L
     @Volatile private var lastCameraInfoPublishNs: Long = 0L
     @Volatile private var lastClockRecalNs: Long = 0L
+    @Volatile private var lastAiDispatchNs: Long = 0L
+    @Volatile private var lastDepthBytes: ByteArray? = null
+    @Volatile private var lastDepthW: Int = 0
+    @Volatile private var lastDepthH: Int = 0
+    @Volatile private var lastCameraInfo: CameraInfoMsg? = null
+    @Volatile private var lastOdom: OdometryMsg? = null
+
+    // Hardware H.264 encoder & optional MP4 muxer for LeRobot exports
+    @Volatile var h264Enabled: Boolean = true
+    private var h264Encoder: H264HardwareEncoder? = null
+    private var h264FramesSent: Long = 0L
+    private var pendingMp4File: File? = null
+    private val aiBusy = AtomicBoolean(false)
+    private var aiExecutor: ExecutorService? = null
+
+    fun startMp4Recording(outputFile: File): Boolean {
+        pendingMp4File = outputFile
+        return h264Encoder?.startMp4Recording(outputFile) ?: true
+    }
+
+    fun stopMp4Recording(): File? {
+        pendingMp4File = null
+        return h264Encoder?.stopMp4Recording()
+    }
 
     private var prevOdomTimeNs: Long = 0L
     private var prevOdomPos: Vec3? = null
@@ -142,6 +181,11 @@ class VisionCaptureEngine(
 
             isRunning.set(true)
             resetThrottleState()
+            if (aiExecutor == null) {
+                aiExecutor = Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "nodedeck-ai-worker").apply { isDaemon = true }
+                }
+            }
 
             when (mode) {
                 VisionBackendMode.AUTO_ARCORE_FALLBACK -> {
@@ -190,6 +234,89 @@ class VisionCaptureEngine(
         isRunning.set(false)
         stopArCoreLocked()
         stopCameraXLocked()
+        h264Encoder?.stop()
+        h264Encoder = null
+        aiExecutor?.shutdownNow()
+        aiExecutor = null
+    }
+
+    private fun handleNv21ForH264AndAi(
+        nv21: ByteArray,
+        width: Int,
+        height: Int,
+        tsNs: Long,
+        cameraInfo: CameraInfoMsg,
+    ) {
+        if (h264Enabled) {
+            val currentEnc = h264Encoder
+            if (currentEnc == null || !currentEnc.isRunning) {
+                val enc = H264HardwareEncoder(
+                    width = width,
+                    height = height,
+                    fps = 15,
+                    bitrateBps = 2_000_000,
+                ) { frame ->
+                    val b64 = Base64.encodeToString(frame.annexBBytes, Base64.NO_WRAP)
+                    nodeBus.publishJson(
+                        topic = TopicCatalog.CAMERA_RGB_H264,
+                        serializer = eu.w0x7ce.nodedeck.core.model.CompressedVideoMsg.serializer(),
+                        message = eu.w0x7ce.nodedeck.core.model.CompressedVideoMsg(
+                            timestamp = TimeSyncClock.toFoxgloveTime(frame.timestampNs),
+                            frame_id = "camera_optical",
+                            data = b64,
+                            format = "h264",
+                            width = frame.width,
+                            height = frame.height,
+                            is_keyframe = frame.isKeyFrame,
+                        ),
+                        publishTimeNs = frame.timestampNs,
+                    )
+                    h264FramesSent++
+                    onH264FrameCount?.invoke(h264FramesSent)
+                }
+                if (enc.start()) {
+                    pendingMp4File?.let { enc.startMp4Recording(it) }
+                    h264Encoder = enc
+                }
+            }
+            h264Encoder?.encodeNv21(nv21, width, height, tsNs)
+        }
+
+        val cb = onVisionFrame ?: return
+        if (tsNs - lastAiDispatchNs < AI_MIN_INTERVAL_NS) return
+        if (!aiBusy.compareAndSet(false, true)) return
+        lastAiDispatchNs = tsNs
+        val nv21Copy = nv21.copyOf()
+        val depthCopy = lastDepthBytes
+        val dW = lastDepthW
+        val dH = lastDepthH
+        val odomSnap = lastOdom
+        val exec = aiExecutor
+        if (exec == null || exec.isShutdown) {
+            aiBusy.set(false)
+            return
+        }
+        exec.execute {
+            try {
+                cb(
+                    VisionFramePacket(
+                        nv21 = nv21Copy,
+                        width = width,
+                        height = height,
+                        timestampNs = tsNs,
+                        cameraInfo = cameraInfo,
+                        depthLittleEndian = depthCopy,
+                        depthWidth = dW,
+                        depthHeight = dH,
+                        odom = odomSnap,
+                    ),
+                )
+            } catch (_: Throwable) {
+                // Keep AI worker resilient
+            } finally {
+                aiBusy.set(false)
+            }
+        }
     }
 
     private fun resetThrottleState() {
@@ -323,18 +450,20 @@ class VisionCaptureEngine(
         val (linVel, angVel) = estimateVelocities(tsNs, posRep, quatRep, trackingState)
         val pose3d = Pose3D(position = posRep, orientation = quatRep)
 
+        val odomMsg = OdometryMsg(
+            timestamp = foxTime,
+            frame_id = "odom",
+            child_frame_id = "base_link",
+            pose = pose3d,
+            linear_velocity = linVel,
+            angular_velocity = angVel,
+            tracking_state = trackingState,
+        )
+        lastOdom = odomMsg
         nodeBus.publishJson(
             topic = TopicCatalog.ARCORE_ODOM,
             serializer = OdometryMsg.serializer(),
-            message = OdometryMsg(
-                timestamp = foxTime,
-                frame_id = "odom",
-                child_frame_id = "base_link",
-                pose = pose3d,
-                linear_velocity = linVel,
-                angular_velocity = angVel,
-                tracking_state = trackingState,
-            ),
+            message = odomMsg,
             publishTimeNs = tsNs,
         )
 
@@ -375,46 +504,53 @@ class VisionCaptureEngine(
                 val focal = intr.focalLength
                 val pp = intr.principalPoint
                 if (dims.size >= 2 && focal.size >= 2 && pp.size >= 2) {
+                    val ci = CameraInfoMsg(
+                        timestamp = foxTime,
+                        frame_id = "camera_optical",
+                        width = dims[0],
+                        height = dims[1],
+                        fx = focal[0].toDouble(),
+                        fy = focal[1].toDouble(),
+                        cx = pp[0].toDouble(),
+                        cy = pp[1].toDouble(),
+                    )
+                    lastCameraInfo = ci
                     nodeBus.publishJson(
                         topic = TopicCatalog.CAMERA_RGB_INFO,
                         serializer = CameraInfoMsg.serializer(),
-                        message = CameraInfoMsg(
-                            timestamp = foxTime,
-                            frame_id = "camera_optical",
-                            width = dims[0],
-                            height = dims[1],
-                            fx = focal[0].toDouble(),
-                            fy = focal[1].toDouble(),
-                            cx = pp[0].toDouble(),
-                            cy = pp[1].toDouble(),
-                        ),
+                        message = ci,
                         publishTimeNs = tsNs,
                     )
                 }
             }
         }
 
-        // 3. Throttled RGB JPEG (~10 Hz)
+        // 3. Throttled RGB JPEG (~10 Hz) + Hardware H.264 + Edge AI frame dispatch
         if (tsNs - lastRgbPublishNs >= RGB_MIN_INTERVAL_NS) {
             var rgbImage: Image? = null
             try {
                 rgbImage = frame.acquireCameraImage()
-                val jpegBytes = yuvImageToJpeg(rgbImage, JPEG_QUALITY)
-                if (jpegBytes != null) {
-                    lastRgbPublishNs = tsNs
-                    nodeBus.publishJson(
-                        topic = TopicCatalog.CAMERA_RGB_COMPRESSED,
-                        serializer = CompressedImageMsg.serializer(),
-                        message = CompressedImageMsg(
-                            timestamp = foxTime,
-                            frame_id = "camera_optical",
-                            data = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
-                            format = "jpeg",
-                            width = rgbImage.width,
-                            height = rgbImage.height,
-                        ),
-                        publishTimeNs = tsNs,
-                    )
+                val nv21 = yuvImageToNv21(rgbImage)
+                if (nv21 != null) {
+                    val jpegBytes = nv21ToJpeg(nv21, rgbImage.width, rgbImage.height, JPEG_QUALITY)
+                    if (jpegBytes != null) {
+                        lastRgbPublishNs = tsNs
+                        nodeBus.publishJson(
+                            topic = TopicCatalog.CAMERA_RGB_COMPRESSED,
+                            serializer = CompressedImageMsg.serializer(),
+                            message = CompressedImageMsg(
+                                timestamp = foxTime,
+                                frame_id = "camera_optical",
+                                data = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
+                                format = "jpeg",
+                                width = rgbImage.width,
+                                height = rgbImage.height,
+                            ),
+                            publishTimeNs = tsNs,
+                        )
+                    }
+                    val camInfo = lastCameraInfo ?: buildCameraXInfo(foxTime, rgbImage.width, rgbImage.height)
+                    handleNv21ForH264AndAi(nv21, rgbImage.width, rgbImage.height, tsNs, camInfo)
                 }
             } catch (_: NotYetAvailableException) {
                 // Camera image not ready on this tick
@@ -620,7 +756,8 @@ class VisionCaptureEngine(
             if (tsNs - lastRgbPublishNs < RGB_MIN_INTERVAL_NS) return
             lastRgbPublishNs = tsNs
 
-            val jpegBytes = imageProxyToJpeg(imageProxy, JPEG_QUALITY) ?: return
+            val nv21 = imageProxyToNv21(imageProxy) ?: return
+            val jpegBytes = nv21ToJpeg(nv21, imageProxy.width, imageProxy.height, JPEG_QUALITY) ?: return
             val foxTime = TimeSyncClock.toFoxgloveTime(tsNs)
 
             nodeBus.publishJson(
@@ -637,9 +774,10 @@ class VisionCaptureEngine(
                 publishTimeNs = tsNs,
             )
 
+            val info = buildCameraXInfo(foxTime, imageProxy.width, imageProxy.height)
+            lastCameraInfo = info
             if (tsNs - lastCameraInfoPublishNs >= CAMERA_INFO_MIN_INTERVAL_NS) {
                 lastCameraInfoPublishNs = tsNs
-                val info = buildCameraXInfo(foxTime, imageProxy.width, imageProxy.height)
                 nodeBus.publishJson(
                     topic = TopicCatalog.CAMERA_RGB_INFO,
                     serializer = CameraInfoMsg.serializer(),
@@ -647,6 +785,7 @@ class VisionCaptureEngine(
                     publishTimeNs = tsNs,
                 )
             }
+            handleNv21ForH264AndAi(nv21, imageProxy.width, imageProxy.height, tsNs, info)
         } catch (_: Throwable) {
             // Keep analysis pipeline resilient
         } finally {
@@ -787,10 +926,10 @@ class VisionCaptureEngine(
     // Image Encoding Helpers (YUV_420_888 -> NV21 -> JPEG, DEPTH16 -> 16UC1)
     // -------------------------------------------------------------------------
 
-    private fun yuvImageToJpeg(image: Image, quality: Int): ByteArray? {
+    private fun yuvImageToNv21(image: Image): ByteArray? {
         if (image.format != ImageFormat.YUV_420_888 || image.planes.size < 3) return null
         val planes = image.planes
-        val nv21 = yuvPlanesToNv21(
+        return yuvPlanesToNv21(
             width = image.width,
             height = image.height,
             yBuf = planes[0].buffer,
@@ -803,13 +942,12 @@ class VisionCaptureEngine(
             vRowStride = planes[2].rowStride,
             vPixelStride = planes[2].pixelStride,
         )
-        return nv21ToJpeg(nv21, image.width, image.height, quality)
     }
 
-    private fun imageProxyToJpeg(proxy: ImageProxy, quality: Int): ByteArray? {
+    private fun imageProxyToNv21(proxy: ImageProxy): ByteArray? {
         if (proxy.planes.size < 3) return null
         val planes = proxy.planes
-        val nv21 = yuvPlanesToNv21(
+        return yuvPlanesToNv21(
             width = proxy.width,
             height = proxy.height,
             yBuf = planes[0].buffer,
@@ -822,7 +960,6 @@ class VisionCaptureEngine(
             vRowStride = planes[2].rowStride,
             vPixelStride = planes[2].pixelStride,
         )
-        return nv21ToJpeg(nv21, proxy.width, proxy.height, quality)
     }
 
     private fun yuvPlanesToNv21(
@@ -916,6 +1053,9 @@ class VisionCaptureEngine(
             }
         }
 
+        lastDepthBytes = packed
+        lastDepthW = width
+        lastDepthH = height
         return DepthImageMsg(
             timestamp = foxTime,
             frame_id = "camera_optical",
@@ -1042,5 +1182,6 @@ class VisionCaptureEngine(
         private const val CLOUD_MIN_INTERVAL_NS = 200_000_000L // ~5 Hz
         private const val CAMERA_INFO_MIN_INTERVAL_NS = 200_000_000L // ~5 Hz
         private const val CLOCK_RECAL_INTERVAL_NS = 5_000_000_000L // 5 s
+        private const val AI_MIN_INTERVAL_NS = 120_000_000L // ~8 Hz edge AI inference
     }
 }

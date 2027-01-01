@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -125,6 +126,7 @@ private enum class DashboardTab(
     val icon: ImageVector,
 ) {
     OVERVIEW("总览", "Overview", Icons.Filled.Dashboard),
+    AI_VISION("AI视觉", "AI", Icons.Filled.Psychology),
     PROTOCOLS("协议", "Protocols", Icons.Filled.Hub),
     TELEOP("控车", "Teleop", Icons.Filled.SportsEsports),
     SETTINGS("设置", "Settings", Icons.Filled.Settings),
@@ -135,6 +137,11 @@ fun NodeDeckDashboard(
     state: NodeUiState,
     actions: NodeUiActions,
     onRequestLocationPermission: () -> Unit = {},
+    onPickOnnxModel: () -> Unit = {},
+    onPickPoseModel: () -> Unit = {},
+    onPickHandModel: () -> Unit = {},
+    onBuyMonthly: () -> Unit = {},
+    onBuyLifetime: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -216,12 +223,21 @@ fun NodeDeckDashboard(
             ) {
                 when (DashboardTab.entries[selectedTab]) {
                     DashboardTab.OVERVIEW -> OverviewTab(state = state, actions = actions)
+                    DashboardTab.AI_VISION -> AiVisionTab(
+                        state = state,
+                        actions = actions,
+                        onPickOnnxModel = onPickOnnxModel,
+                        onPickPoseModel = onPickPoseModel,
+                        onPickHandModel = onPickHandModel,
+                    )
                     DashboardTab.PROTOCOLS -> ProtocolsTab(state = state, actions = actions)
                     DashboardTab.TELEOP -> TeleopTab(state = state, actions = actions)
                     DashboardTab.SETTINGS -> SettingsTab(
                         state = state,
                         actions = actions,
                         onRequestLocationPermission = onRequestLocationPermission,
+                        onBuyMonthly = onBuyMonthly,
+                        onBuyLifetime = onBuyLifetime,
                     )
                 }
             }
@@ -742,12 +758,17 @@ private fun OverviewTab(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 CopyableEndpointRow(
-                    label = "HTTP .mcap 离线数据下载",
+                    label = "HTTP .mcap / LeRobot .zip 离线下载",
                     url = httpDownloadUrl,
                     badge = "${state.recordedFiles.size} 文件",
                     onCopy = { clipboard.setText(AnnotatedString(httpDownloadUrl)) },
                 )
             }
+        }
+
+        // 2b. LeRobot v2.1 Export & Multi-Phone LAN Sync
+        item {
+            LeRobotAndSyncCard(state = state, actions = actions)
         }
 
         // 3. MCAP Episode Recording Bar
@@ -1858,6 +1879,9 @@ private fun TeleopTab(
                 }
             }
         }
+
+        // Bus Servo Direct Control (Feetech STS3215 / Dynamixel P2)
+        BusServoCard(state = state, actions = actions)
     }
 }
 
@@ -1901,6 +1925,8 @@ private fun SettingsTab(
     state: NodeUiState,
     actions: NodeUiActions,
     onRequestLocationPermission: () -> Unit,
+    onBuyMonthly: () -> Unit = {},
+    onBuyLifetime: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -2002,7 +2028,15 @@ private fun SettingsTab(
             )
         }
 
-        // 4. Privacy & Compliance Note
+        // 4. Google Play Billing Pro Paywall
+        ProBillingCard(
+            state = state,
+            actions = actions,
+            onBuyMonthly = onBuyMonthly,
+            onBuyLifetime = onBuyLifetime,
+        )
+
+        // 5. Privacy & Compliance Note
         GeekCard(
             title = "隐私与合规说明 (Privacy & Local-First)",
             trailing = {

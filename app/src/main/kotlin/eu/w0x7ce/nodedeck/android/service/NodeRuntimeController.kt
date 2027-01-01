@@ -1,10 +1,23 @@
 package eu.w0x7ce.nodedeck.android.service
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.net.Uri
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import eu.w0x7ce.nodedeck.ai.Depth3DProjector
+import eu.w0x7ce.nodedeck.ai.FiducialMarkerDetector
+import eu.w0x7ce.nodedeck.ai.VisualServoConfig
+import eu.w0x7ce.nodedeck.ai.VisualServoController
+import eu.w0x7ce.nodedeck.android.ai.MediaPipeVisionEngine
+import eu.w0x7ce.nodedeck.android.ai.OnnxYoloEngine
+import eu.w0x7ce.nodedeck.android.billing.BillingProManager
 import eu.w0x7ce.nodedeck.android.hardware.AndroidBleNusTransport
 import eu.w0x7ce.nodedeck.android.hardware.AndroidUsbSerialTransport
 import eu.w0x7ce.nodedeck.android.sensor.SensorHub
@@ -12,15 +25,24 @@ import eu.w0x7ce.nodedeck.android.ui.NodeUiActions
 import eu.w0x7ce.nodedeck.android.ui.NodeUiState
 import eu.w0x7ce.nodedeck.android.ui.VisionBackendMode
 import eu.w0x7ce.nodedeck.android.vision.VisionCaptureEngine
+import eu.w0x7ce.nodedeck.android.vision.VisionFramePacket
 import eu.w0x7ce.nodedeck.core.bus.NodeBus
 import eu.w0x7ce.nodedeck.core.bus.NodeEnvelope
 import eu.w0x7ce.nodedeck.core.math.MountOrientation
+import eu.w0x7ce.nodedeck.core.math.Quaternion
+import eu.w0x7ce.nodedeck.core.math.Vec3
+import eu.w0x7ce.nodedeck.core.model.ArucoMarkersMsg
+import eu.w0x7ce.nodedeck.core.model.CameraInfoMsg
 import eu.w0x7ce.nodedeck.core.model.CmdVelMsg
+import eu.w0x7ce.nodedeck.core.model.DetectionsMsg
 import eu.w0x7ce.nodedeck.core.model.DeviceStatusMsg
 import eu.w0x7ce.nodedeck.core.model.EpisodeMetaMsg
 import eu.w0x7ce.nodedeck.core.model.EpisodeStatus
 import eu.w0x7ce.nodedeck.core.model.ImuRawMsg
+import eu.w0x7ce.nodedeck.core.model.JointStateMsg
 import eu.w0x7ce.nodedeck.core.model.JoyMsg
+import eu.w0x7ce.nodedeck.core.model.KeypointsMsg
+import eu.w0x7ce.nodedeck.core.model.Objects3DMsg
 import eu.w0x7ce.nodedeck.core.model.OdometryMsg
 import eu.w0x7ce.nodedeck.core.model.SerialRawMsg
 import eu.w0x7ce.nodedeck.core.model.TopicCatalog
@@ -34,10 +56,17 @@ import eu.w0x7ce.nodedeck.hardware.TransportType
 import eu.w0x7ce.nodedeck.hardware.WifiTcpTransport
 import eu.w0x7ce.nodedeck.hardware.WifiUdpTransport
 import eu.w0x7ce.nodedeck.hardware.WireProtocolMode
+import eu.w0x7ce.nodedeck.lerobot.CameraSyncRole
+import eu.w0x7ce.nodedeck.lerobot.LeRobotDatasetExporter
+import eu.w0x7ce.nodedeck.lerobot.LeRobotFrameRow
+import eu.w0x7ce.nodedeck.lerobot.MultiNodeSyncCoordinator
+import eu.w0x7ce.nodedeck.lerobot.SyncCommandType
 import eu.w0x7ce.nodedeck.mavlink.MavlinkAdapter
 import eu.w0x7ce.nodedeck.mavlink.MavlinkConfig
 import eu.w0x7ce.nodedeck.mavlink.MavlinkTransportMode
 import eu.w0x7ce.nodedeck.mcap.McapRecorderAdapter
+import eu.w0x7ce.nodedeck.servo.ServoBusManager
+import eu.w0x7ce.nodedeck.servo.ServoProtocolType
 import eu.w0x7ce.nodedeck.zenoh.ZenohConfig
 import eu.w0x7ce.nodedeck.zenoh.ZenohNamespaceProfile
 import eu.w0x7ce.nodedeck.zenoh.ZenohProtocolAdapter
@@ -56,12 +85,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Application-scoped runtime orchestrator owning the [TimeSyncClock], [NodeBus], [SensorHub],
@@ -81,6 +112,8 @@ class NodeRuntimeController private constructor(
             ?: File(appContext.filesDir, "recordings")
         ).apply { if (!exists()) mkdirs() }
 
+    val modelsDir: File = File(appContext.filesDir, "models").apply { if (!exists()) mkdirs() }
+
     val clock: TimeSyncClock = TimeSyncClock(
         boottimeNsProvider = { SystemClock.elapsedRealtimeNanos() },
         monotonicNsProvider = { System.nanoTime() },
@@ -89,7 +122,27 @@ class NodeRuntimeController private constructor(
 
     val nodeBus: NodeBus = NodeBus(clock = clock)
     val sensorHub: SensorHub = SensorHub(appContext, nodeBus, recordingsDir)
-    val visionEngine: VisionCaptureEngine = VisionCaptureEngine(appContext, nodeBus)
+
+    // V1.5 Edge AI Engines
+    val onnxYoloEngine: OnnxYoloEngine = OnnxYoloEngine()
+    val mediaPipeEngine: MediaPipeVisionEngine = MediaPipeVisionEngine(appContext)
+    val visualServoController: VisualServoController = VisualServoController()
+
+    // V2.0 Bus Servo Manager, Multi-Phone Sync, and Play Billing Pro
+    val servoBusManager: ServoBusManager = ServoBusManager(nodeBus = nodeBus, scope = scope)
+    val multiNodeSync: MultiNodeSyncCoordinator = MultiNodeSyncCoordinator(
+        boottimeNsProvider = { SystemClock.elapsedRealtimeNanos() },
+        scope = scope,
+    )
+    val billingManager: BillingProManager = BillingProManager(appContext)
+
+    private val h264FrameCounter = AtomicLong(0L)
+    val visionEngine: VisionCaptureEngine = VisionCaptureEngine(
+        context = appContext,
+        nodeBus = nodeBus,
+        onVisionFrame = { pkt -> processVisionFrameForAi(pkt) },
+        onH264FrameCount = { count -> h264FrameCounter.set(count) },
+    )
 
     val foxgloveAdapter: FoxgloveProtocolAdapter = FoxgloveProtocolAdapter(
         nodeBus = nodeBus,
@@ -142,6 +195,22 @@ class NodeRuntimeController private constructor(
     @Volatile private var latestImu: ImuRawMsg? = null
     @Volatile private var latestOdom: OdometryMsg? = null
     @Volatile private var latestDeviceStatus: DeviceStatusMsg? = null
+    @Volatile private var latestDetections: DetectionsMsg? = null
+    @Volatile private var latestObjects3D: Objects3DMsg? = null
+    @Volatile private var latestKeypoints: KeypointsMsg? = null
+    @Volatile private var latestAruco: ArucoMarkersMsg? = null
+    @Volatile private var latestJointStates: JointStateMsg? = null
+    @Volatile private var latestCmdVel: CmdVelMsg? = null
+    @Volatile private var lastServoCmdText: String = "Servo idle"
+
+    // LeRobot v2.1 aligned episode buffer
+    private val leRobotLock = Any()
+    private val leRobotRows = ArrayList<LeRobotFrameRow>()
+    private var lastEpisodeId: String = "ep_latest"
+    private var lastEpisodeTask: String = "teleop demonstration"
+    private var lastRecordedMp4File: File? = null
+    private var activeRecordingMp4File: File? = null
+    private var episodeStartNs: Long = 0L
 
     private val serialLogLock = Any()
     private val serialLogBuffer = ArrayDeque<String>(MAX_SERIAL_LOG_LINES)
@@ -164,6 +233,14 @@ class NodeRuntimeController private constructor(
                 defaultWatchdogTimeoutMs = _uiState.value.watchdogTimeoutMs,
             ),
         )
+        _uiState.update {
+            it.copy(
+                multiSyncNodeId = multiNodeSync.nodeId,
+                billing = billingManager.state.value,
+            )
+        }
+        billingManager.startConnection()
+        startSyncCommandListener()
         startBusFanOutLoops()
         startUiSnapshotLoop()
     }
@@ -393,12 +470,22 @@ class NodeRuntimeController private constructor(
         _uiState.update { it.copy(episodeTaskDescription = cleanTask) }
 
         runCatching {
+            val mp4File = File(recordingsDir, "${episodeId}.mp4")
+            activeRecordingMp4File = mp4File
+            synchronized(leRobotLock) {
+                leRobotRows.clear()
+                lastEpisodeId = episodeId
+                lastEpisodeTask = cleanTask
+                episodeStartNs = nowNs
+            }
+            visionEngine.startMp4Recording(mp4File)
             mcapRecorder.startRecording(
                 fileName = "$episodeId.mcap",
                 metadata = mapOf(
                     "mount_orientation" to currentState.mountOrientation.name,
                     "vision_backend" to visionEngine.activeBackend.value,
                     "timestamp_source" to visionEngine.timestampSource.name,
+                    "camera_role" to currentState.multiSyncRole.key,
                 ),
                 episodeId = episodeId,
                 taskDescription = cleanTask,
@@ -445,11 +532,46 @@ class NodeRuntimeController private constructor(
         )
 
         runCatching {
+            lastRecordedMp4File = visionEngine.stopMp4Recording() ?: activeRecordingMp4File?.takeIf { it.exists() && it.length() > 0L }
+            activeRecordingMp4File = null
             mcapRecorder.stopRecording(successFlag = success, writeSidecar = true)
         }
         refreshRecordedFiles()
         _uiState.update { it.copy(recordingStatus = mcapRecorder.status.value) }
         requestServiceRefresh()
+    }
+
+    override fun exportLastEpisodeToLeRobot() {
+        scope.launch(Dispatchers.IO) {
+            val rowsCopy = synchronized(leRobotLock) { leRobotRows.toList() }
+            if (rowsCopy.isEmpty()) {
+                _uiState.update { it.copy(leRobotExportStatus = "请先录制至少 1 秒 Episode 再导出 LeRobot 包") }
+                return@launch
+            }
+            val state = _uiState.value
+            val offsetNs = state.multiSyncPeers.firstOrNull()?.clockOffsetNs ?: 0L
+            runCatching {
+                val bundle = LeRobotDatasetExporter.exportEpisode(
+                    exportRoot = recordingsDir,
+                    episodeId = lastEpisodeId,
+                    taskDescription = lastEpisodeTask,
+                    rows = rowsCopy,
+                    cameraRole = state.multiSyncRole,
+                    fps = 15,
+                    videoMp4Source = lastRecordedMp4File,
+                    peerClockOffsetNs = offsetNs,
+                )
+                refreshRecordedFiles()
+                _uiState.update {
+                    it.copy(
+                        lastLeRobotExportPath = bundle.zipFile.name,
+                        leRobotExportStatus = "已导出 ${bundle.zipFile.name} (${bundle.frameCount} 帧)，浏览器打开 :8766 可一键下载",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(leRobotExportStatus = "导出失败: ${err.message}") }
+            }
+        }
     }
 
     override fun discardRecording() {
@@ -534,6 +656,7 @@ class NodeRuntimeController private constructor(
         scope.launch(Dispatchers.IO) {
             runCatching {
                 hardwareLinkManager.attachTransport(transport, autoConnect = true)
+                servoBusManager.attachTransport(transport)
             }
             requestServiceRefresh()
         }
@@ -542,9 +665,371 @@ class NodeRuntimeController private constructor(
     override fun disconnectHardware() {
         scope.launch(Dispatchers.IO) {
             runCatching {
+                servoBusManager.detachTransport()
                 hardwareLinkManager.detachTransport(disconnect = true)
             }
             requestServiceRefresh()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // V1.5 Edge AI, Visual Servo, H.264, Bus Servos, Multi-Sync & Billing Actions
+    // -------------------------------------------------------------------------
+
+    override fun setH264StreamEnabled(enabled: Boolean) {
+        visionEngine.h264Enabled = enabled
+        _uiState.update { it.copy(h264StreamEnabled = enabled) }
+    }
+
+    override fun setOnnxEnabled(enabled: Boolean, useNnapi: Boolean) {
+        _uiState.update { it.copy(onnxEnabled = enabled, onnxUseNnapi = useNnapi) }
+    }
+
+    override fun importOnnxModel(uriString: String) {
+        scope.launch(Dispatchers.IO) {
+            val dest = copyUriToModelsDir(uriString, "yolo_custom.onnx")
+            if (dest != null) {
+                val ok = onnxYoloEngine.loadModel(dest, useNnapi = _uiState.value.onnxUseNnapi)
+                _uiState.update {
+                    it.copy(
+                        onnxEnabled = ok,
+                        onnxLoadedModelName = onnxYoloEngine.loadedModelName.value,
+                        onnxModelStatus = onnxYoloEngine.statusText.value,
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(onnxModelStatus = "导入 .onnx 模型失败") }
+            }
+        }
+    }
+
+    override fun setMediaPipeEnabled(poseEnabled: Boolean, handEnabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                mediapipePoseEnabled = poseEnabled,
+                mediapipeHandEnabled = handEnabled,
+            )
+        }
+    }
+
+    override fun importMediaPipePoseModel(uriString: String) {
+        scope.launch(Dispatchers.IO) {
+            val dest = copyUriToModelsDir(uriString, "pose_landmarker.task")
+            if (dest != null) {
+                val ok = mediaPipeEngine.loadPoseModel(dest)
+                _uiState.update {
+                    it.copy(
+                        mediapipePoseEnabled = ok,
+                        mediapipeStatus = mediaPipeEngine.statusText.value,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun importMediaPipeHandModel(uriString: String) {
+        scope.launch(Dispatchers.IO) {
+            val dest = copyUriToModelsDir(uriString, "hand_landmarker.task")
+            if (dest != null) {
+                val ok = mediaPipeEngine.loadHandModel(dest)
+                _uiState.update {
+                    it.copy(
+                        mediapipeHandEnabled = ok,
+                        mediapipeStatus = mediaPipeEngine.statusText.value,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun setArucoEnabled(enabled: Boolean, markerSizeM: Double) {
+        val safeSize = markerSizeM.coerceIn(0.01, 2.0)
+        _uiState.update { it.copy(arucoEnabled = enabled, arucoMarkerSizeM = safeSize) }
+    }
+
+    override fun runSyntheticArucoSelfTest(markerId: Int) {
+        scope.launch(Dispatchers.Default) {
+            val nowNs = clock.nowBoottimeNs()
+            val w = 320
+            val h = 240
+            val camInfo = CameraInfoMsg(
+                timestamp = TimeSyncClock.toFoxgloveTime(nowNs),
+                width = w,
+                height = h,
+                fx = 300.0,
+                fy = 300.0,
+                cx = 160.0,
+                cy = 120.0,
+            )
+            val luma = FiducialMarkerDetector.renderSyntheticMarkerGray(
+                markerId = markerId.coerceIn(0, 49),
+                imgW = w,
+                imgH = h,
+                sizePx = 100,
+            )
+            val result = FiducialMarkerDetector.detect(
+                luma = luma,
+                width = w,
+                height = h,
+                cameraInfo = camInfo,
+                markerSizeM = _uiState.value.arucoMarkerSizeM,
+            )
+            latestAruco = result
+            nodeBus.publishJson(TopicCatalog.VISION_ARUCO, ArucoMarkersMsg.serializer(), result, publishTimeNs = nowNs)
+            _uiState.update { it.copy(latestAruco = result) }
+        }
+    }
+
+    override fun updateVisualServoConfig(config: VisualServoConfig) {
+        visualServoController.config = config
+        _uiState.update { it.copy(visualServoConfig = config) }
+        if (!config.enabled) {
+            sendTeleopCmdVel(0.0, 0.0, 0.0, source = "visual_servo_off")
+            lastServoCmdText = "Servo disabled"
+        }
+    }
+
+    override fun setMultiSyncEnabled(enabled: Boolean, role: CameraSyncRole) {
+        multiNodeSync.role = role
+        if (enabled) {
+            runCatching { multiNodeSync.start(enableBroadcastBeacon = true) }
+        } else {
+            multiNodeSync.stop()
+        }
+        _uiState.update {
+            it.copy(
+                multiSyncEnabled = enabled,
+                multiSyncRole = role,
+                multiSyncNodeId = multiNodeSync.nodeId,
+                multiSyncPeers = multiNodeSync.peers.value,
+            )
+        }
+    }
+
+    override fun pingSyncPeer(host: String, port: Int) {
+        multiNodeSync.addAndPingPeer(host.trim(), port.coerceIn(1, 65_535))
+    }
+
+    override fun triggerSyncedEpisodeStart(taskDescription: String) {
+        startRecording(taskDescription)
+        val epId = mcapRecorder.status.value.activeEpisodeId ?: lastEpisodeId
+        if (_uiState.value.multiSyncEnabled) {
+            multiNodeSync.broadcastStartEpisode(epId, taskDescription)
+        }
+    }
+
+    override fun triggerSyncedEpisodeStop(success: Boolean) {
+        val epId = mcapRecorder.status.value.activeEpisodeId ?: lastEpisodeId
+        stopRecording(success)
+        if (_uiState.value.multiSyncEnabled) {
+            multiNodeSync.broadcastStopEpisode(epId, success)
+        }
+    }
+
+    override fun setServoProtocol(protocol: ServoProtocolType) {
+        servoBusManager.protocol = protocol
+        _uiState.update { it.copy(servoProtocol = protocol) }
+    }
+
+    override fun scanServos() {
+        scope.launch(Dispatchers.IO) {
+            if (hardwareLinkManager.activeTransport.value == null) {
+                _uiState.update { it.copy(servoStatusMessage = "请先在「控车」页连接 USB-OTG 或 Wi-Fi 链路") }
+                return@launch
+            }
+            _uiState.update { it.copy(servoStatusMessage = "正在扫描总线舵机 ID 1..12...") }
+            val found = servoBusManager.scanBus(1..12)
+            _uiState.update {
+                it.copy(
+                    servos = servoBusManager.servos.value,
+                    servoStatusMessage = if (found.isEmpty()) "未检测到在线舵机" else "已发现 ${found.size} 个舵机: ${found.joinToString()}",
+                )
+            }
+        }
+    }
+
+    override fun setServoPolling(enabled: Boolean) {
+        if (enabled) {
+            val ids = servoBusManager.servos.value.map { it.id }.ifEmpty { (1..6).toList() }
+            servoBusManager.startPolling(ids, pollHz = 30)
+        } else {
+            servoBusManager.stopPolling()
+        }
+        _uiState.update { it.copy(servoPolling = servoBusManager.isPolling.value) }
+    }
+
+    override fun setServoTorqueAll(enabled: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            val ok = servoBusManager.setTorqueAll(enabled)
+            _uiState.update {
+                it.copy(
+                    servos = servoBusManager.servos.value,
+                    servoStatusMessage = if (ok) {
+                        if (enabled) "已开启全部舵机扭矩" else "已释放全部舵机扭矩"
+                    } else {
+                        "舵机扭矩指令发送失败（检查连接）"
+                    },
+                )
+            }
+        }
+    }
+
+    override fun setServoPosition(id: Int, rad: Double) {
+        scope.launch(Dispatchers.IO) {
+            servoBusManager.setJointPosition(id, rad)
+        }
+    }
+
+    override fun refreshBilling() {
+        billingManager.startConnection()
+        _uiState.update { it.copy(billing = billingManager.state.value) }
+    }
+
+    override fun restorePurchases() {
+        billingManager.restorePurchases()
+        _uiState.update { it.copy(billing = billingManager.state.value) }
+    }
+
+    override fun setDeveloperPreviewPro(enabled: Boolean) {
+        billingManager.setDeveloperPreviewPro(enabled)
+        _uiState.update { it.copy(billing = billingManager.state.value) }
+    }
+
+    fun launchMonthlyPurchase(activity: Activity) {
+        billingManager.launchMonthlyPurchase(activity)
+    }
+
+    fun launchLifetimePurchase(activity: Activity) {
+        billingManager.launchLifetimePurchase(activity)
+    }
+
+    private fun copyUriToModelsDir(uriString: String, fallbackName: String): File? = runCatching {
+        val uri = Uri.parse(uriString)
+        val dest = File(modelsDir, fallbackName)
+        appContext.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { output -> input.copyTo(output) }
+        } ?: return@runCatching null
+        dest.takeIf { it.exists() && it.length() > 0L }
+    }.getOrNull()
+
+    private fun processVisionFrameForAi(pkt: VisionFramePacket) {
+        val state = _uiState.value
+        val needBitmap = (state.onnxEnabled && onnxYoloEngine.isModelLoaded) ||
+            (state.mediapipePoseEnabled && mediaPipeEngine.isPoseReady) ||
+            (state.mediapipeHandEnabled && mediaPipeEngine.isHandReady)
+
+        // 1. ArUco / AprilTag marker detection directly on raw luma Y-plane (zero RGB conversion cost!)
+        if (state.arucoEnabled) {
+            val lumaSize = pkt.width * pkt.height
+            if (pkt.nv21.size >= lumaSize) {
+                val luma = pkt.nv21.copyOfRange(0, lumaSize)
+                val arucoMsg = FiducialMarkerDetector.detect(
+                    luma = luma,
+                    width = pkt.width,
+                    height = pkt.height,
+                    cameraInfo = pkt.cameraInfo,
+                    markerSizeM = state.arucoMarkerSizeM,
+                    timestamp = TimeSyncClock.toFoxgloveTime(pkt.timestampNs),
+                )
+                if (arucoMsg.markers.isNotEmpty() || latestAruco?.markers?.isNotEmpty() == true) {
+                    latestAruco = arucoMsg
+                    nodeBus.publishJson(TopicCatalog.VISION_ARUCO, ArucoMarkersMsg.serializer(), arucoMsg, pkt.timestampNs)
+                }
+                visualServoController.computeFromAruco(arucoMsg, pkt.timestampNs)?.let { cmd ->
+                    emitServoCmd(cmd)
+                }
+            }
+        }
+
+        // 2. Bitmap-backed ONNX YOLO11 + Depth3D + MediaPipe
+        if (needBitmap) {
+            val baos = ByteArrayOutputStream()
+            val ok = YuvImage(pkt.nv21, ImageFormat.NV21, pkt.width, pkt.height, null)
+                .compressToJpeg(Rect(0, 0, pkt.width, pkt.height), 85, baos)
+            val bitmap = if (ok) {
+                val bytes = baos.toByteArray()
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } else null
+
+            if (bitmap != null) {
+                try {
+                    if (state.onnxEnabled && onnxYoloEngine.isModelLoaded) {
+                        val dets = onnxYoloEngine.detect(bitmap, pkt.timestampNs)
+                        if (dets != null) {
+                            latestDetections = dets
+                            nodeBus.publishJson(TopicCatalog.VISION_DETECTIONS, DetectionsMsg.serializer(), dets, pkt.timestampNs)
+
+                            val depth = pkt.depthLittleEndian
+                            if (depth != null && pkt.depthWidth > 0 && pkt.depthHeight > 0) {
+                                val obj3d = Depth3DProjector.project(
+                                    detections = dets,
+                                    cameraInfo = pkt.cameraInfo,
+                                    depthMmLittleEndian = depth,
+                                    depthWidth = pkt.depthWidth,
+                                    depthHeight = pkt.depthHeight,
+                                    rgbWidth = pkt.width,
+                                    rgbHeight = pkt.height,
+                                    odom = pkt.odom,
+                                )
+                                latestObjects3D = obj3d
+                                nodeBus.publishJson(TopicCatalog.VISION_OBJECTS_3D, Objects3DMsg.serializer(), obj3d, pkt.timestampNs)
+                                visualServoController.computeFromObjects3D(obj3d, pkt.timestampNs)?.let { emitServoCmd(it) }
+                            } else {
+                                visualServoController.computeFromDetections2D(dets, pkt.width, pkt.height, pkt.timestampNs)?.let { emitServoCmd(it) }
+                            }
+                        }
+                    }
+
+                    if (state.mediapipePoseEnabled && mediaPipeEngine.isPoseReady) {
+                        mediaPipeEngine.detectPose(bitmap, pkt.timestampNs)?.let { kp ->
+                            latestKeypoints = kp
+                            nodeBus.publishJson(TopicCatalog.VISION_KEYPOINTS, KeypointsMsg.serializer(), kp, pkt.timestampNs)
+                        }
+                    }
+                    if (state.mediapipeHandEnabled && mediaPipeEngine.isHandReady) {
+                        mediaPipeEngine.detectHand(bitmap, pkt.timestampNs)?.let { kp ->
+                            latestKeypoints = kp
+                            nodeBus.publishJson(TopicCatalog.VISION_KEYPOINTS, KeypointsMsg.serializer(), kp, pkt.timestampNs)
+                        }
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+
+        // 3. Visual Servo lost-target safety stop
+        visualServoController.checkLostTimeout(pkt.timestampNs)?.let { emitServoCmd(it) }
+    }
+
+    private fun emitServoCmd(cmd: CmdVelMsg) {
+        if (!nodeBus.estopActive.value) {
+            nodeBus.emitInboundCmdVel(cmd)
+            lastServoCmdText = String.format(Locale.US, "%s: vx=%.2f wz=%.2f", cmd.source, cmd.linear_x, cmd.angular_z)
+        }
+    }
+
+    private fun startSyncCommandListener() {
+        scope.launch(Dispatchers.Default) {
+            multiNodeSync.remoteCommands.collect { cmd ->
+                when (cmd.type) {
+                    SyncCommandType.START_EPISODE -> {
+                        if (!mcapRecorder.status.value.isRecording) {
+                            startRecording(cmd.taskDescription)
+                        }
+                    }
+                    SyncCommandType.STOP_EPISODE -> {
+                        if (mcapRecorder.status.value.isRecording) {
+                            stopRecording(cmd.success)
+                        }
+                    }
+                    SyncCommandType.DISCARD_EPISODE -> {
+                        if (mcapRecorder.status.value.isRecording) {
+                            discardRecording()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -625,6 +1110,14 @@ class NodeRuntimeController private constructor(
 
                     TopicCatalog.DEVICE_STATUS -> {
                         (env.decoded as? DeviceStatusMsg)?.let { latestDeviceStatus = it }
+                    }
+
+                    TopicCatalog.JOINT_STATES -> {
+                        (env.decoded as? JointStateMsg)?.let { latestJointStates = it }
+                    }
+
+                    TopicCatalog.CMD_VEL -> {
+                        (env.decoded as? CmdVelMsg)?.let { latestCmdVel = it }
                     }
 
                     TopicCatalog.SERIAL_TX_RAW,
@@ -727,21 +1220,61 @@ class NodeRuntimeController private constructor(
                 val recStatus = mcapRecorder.status.value
                 val serialSnapshot = snapshotSerialLogs()
 
+                // Sample aligned LeRobot v2.1 row at 4 Hz (or higher when needed) while recording
+                if (recStatus.isRecording) {
+                    val nowNs = clock.nowBoottimeNs()
+                    val imu = latestImu
+                    val odom = latestOdom
+                    val js = latestJointStates
+                    val cmd = latestCmdVel
+                    synchronized(leRobotLock) {
+                        leRobotRows.add(
+                            LeRobotFrameRow(
+                                timestampSec = ((nowNs - episodeStartNs).coerceAtLeast(0L)) / 1_000_000_000.0,
+                                frameIndex = leRobotRows.size.toLong(),
+                                episodeIndex = 0L,
+                                taskIndex = 0L,
+                                observationState = js?.position ?: emptyList(),
+                                action = cmd?.let { listOf(it.linear_x, it.linear_y, it.angular_z) } ?: emptyList(),
+                                imuAccel = imu?.accel ?: Vec3(),
+                                imuGyro = imu?.gyro ?: Vec3(),
+                                posePos = odom?.pose?.position ?: Vec3(),
+                                poseQuat = odom?.pose?.orientation ?: Quaternion.IDENTITY,
+                            ),
+                        )
+                    }
+                }
+                val leRobotCount = synchronized(leRobotLock) { leRobotRows.size }
+
                 _uiState.update { state ->
                     state.copy(
                         serviceRunning = attachedLifecycleOwner != null,
                         localIp = currentIp,
                         estopActive = nodeBus.estopActive.value,
                         activeVisionBackend = visionEngine.activeBackend.value,
+                        h264FramesSent = h264FrameCounter.get(),
                         latestImu = latestImu,
                         latestOdom = latestOdom,
                         latestDeviceStatus = latestDeviceStatus,
+                        latestDetections = latestDetections,
+                        latestObjects3D = latestObjects3D,
+                        latestKeypoints = latestKeypoints,
+                        latestAruco = latestAruco,
+                        lastServoCmdText = lastServoCmdText,
+                        onnxModelStatus = onnxYoloEngine.statusText.value,
+                        onnxLoadedModelName = onnxYoloEngine.loadedModelName.value,
+                        mediapipeStatus = mediaPipeEngine.statusText.value,
                         topicStats = stats,
                         foxglovePort = foxgloveAdapter.port,
                         foxgloveClients = foxgloveAdapter.clientCount.value,
                         httpDownloadPort = lanHttpServer.port,
                         zenohStats = zStats,
                         recordingStatus = recStatus,
+                        leRobotFrameCount = leRobotCount,
+                        multiSyncPeers = multiNodeSync.peers.value,
+                        servos = servoBusManager.servos.value,
+                        servoPolling = servoBusManager.isPolling.value,
+                        billing = billingManager.state.value,
                         hardwareState = hardwareState,
                         hardwareLabel = transport?.label ?: "Disconnected",
                         serialLogs = serialSnapshot,
@@ -831,7 +1364,10 @@ class NodeRuntimeController private constructor(
             ?.filter {
                 it.isFile && (
                     it.name.endsWith(".mcap", ignoreCase = true) ||
-                        it.name.endsWith(".json", ignoreCase = true)
+                        it.name.endsWith(".json", ignoreCase = true) ||
+                        it.name.endsWith(".zip", ignoreCase = true) ||
+                        it.name.endsWith(".mp4", ignoreCase = true) ||
+                        it.name.endsWith(".parquet", ignoreCase = true)
                     )
             }
             ?.sortedByDescending { it.lastModified() }

@@ -40,12 +40,17 @@
 | Module / Path | Description |
 |---|---|
 | `:core-model` | Unified `CLOCK_BOOTTIME` clock sync (`TimeSyncClock`, handles `SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN` drift), REP-103 transforms (`Rep103Transform` with 4 mount presets), canonical Topic/Schema catalog, and lock-free `NodeBus` with E-STOP clamping |
+| `:core-ai` | Pure-Kotlin YOLO11/v8 tensor decoder + NMS + IoU multi-object tracker, 16-bit depth 3D back-projection (`/vision/objects_3d`), **ArUco `DICT_4X4_50` detector & 6-DoF pose estimator**, and closed-loop `VisualServoController` |
+| `:core-lerobot` | Zero-dependency pure-Kotlin **Apache Parquet** binary writer (verified by `tools/parquet_verify.py`), **LeRobot v2.1** dataset exporter (`.parquet` + `.mp4` + `meta/` + `.zip`), and **Multi-Phone LAN NTP 4-timestamp sync coordinator** (UDP `:8767`) |
+| `:hardware-servo` | **Feetech STS3215 (SCServo)** and **Robotis Dynamixel Protocol 2.0** (CRC16 lookup + byte-stuffing + `SYNC_WRITE`) bus servo drivers with scanning, 30–50Hz `/joint_states` polling, and E-STOP torque-off |
 | `:core-mcap` | Zero-JNI pure-Kotlin **MCAP v0** streaming binary writer (Header, Schema, Channel, Chunk, MessageIndex, ChunkIndex, Statistics, Metadata, SummaryOffset, DataEnd, Footer with IEEE CRC32) + LeRobot-ready episode sidecar JSON |
 | `:protocol-foxglove` | Built-in `foxglove.websocket.v1` server (`:8765`) with bidirectional `clientAdvertise` (`/cmd_vel` teleop from Foxglove Studio) + LAN HTTP `.mcap` download server (`:8766`) |
 | `:protocol-mavlink` | Pure-Kotlin **MAVLink v2** codec (X.25 CRC16 + `CRC_EXTRA`, zero-trim) supporting `HEARTBEAT`, `ATTITUDE`, `HIGHRES_IMU`, `VISION_POSITION_ESTIMATE`, `ODOMETRY`, `SET_POSITION_TARGET_LOCAL_NED`, `MANUAL_CONTROL`, `COMMAND_LONG` over UDP / TCP / Serial callback |
 | `:protocol-zenoh` | **Zenoh** adapter supporting `zenoh-plugin-rest` (HTTP `PUT` + `text/event-stream` SSE `/cmd_vel` subscription) and compact framed LAN TCP/UDP streaming (`NodeDeck` and ROS 2 `rt/` key-expression profiles) |
 | `:hardware-link` | Hot-swappable `HardwareTransport` abstraction (Wi-Fi TCP, Wi-Fi UDP, USB-OTG Serial, BLE NUS, Loopback), dual wire codecs (JSON-Lines & Binary CRC16-CCITT), `SafetyController` (speed clamp + Watchdog timeout auto-stop + latching E-STOP) |
-| `:app` | Android 8.0–15 (`minSdk 26`, `targetSdk 35`) Foreground Service (`LifecycleService` with Android 14+ dynamic `foregroundServiceType`), ARCore + CameraX fallback engine, SensorHub, Gamepad `/joy`, and pure-black OLED Compose UI |
+| `:app` | Android 8.0–15 (`minSdk 26`, `targetSdk 35`) Foreground Service, ARCore + CameraX fallback, **MediaCodec H.264 + MediaMuxer MP4**, **ONNX Runtime Mobile**, **MediaPipe Pose/Hand**, **Google Play Billing v7**, Release Keystore signing + R8, Gamepad `/joy`, and 5-tab OLED Compose UI |
+| `scripts/gen_release_keystore.sh` | Generates a 4096-bit RSA Google Play upload keystore and gitignored `keystore.properties` |
+| `tools/parquet_verify.py` | Independent Python 3 stdlib Apache Parquet & Thrift Compact Protocol verifier |
 | `firmware/esp32_nodedeck/` | Ready-to-flash ESP32 differential-drive firmware (USB Serial + Wi-Fi UDP + 500ms hardware Watchdog + odom/telemetry feedback) |
 | `tools/ros2_bridge/` | Standalone Python bridge (`nodedeck_bridge.py`) supporting Foxglove WS -> ROS 2, Zenoh LAN TCP -> `eclipse-zenoh`, and MAVLink v2 UDP inspection |
 | `tools/mcap_verify.py` | Independent Python 3 stdlib MCAP v0 spec & CRC32 verifier |
@@ -61,11 +66,14 @@
 export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
 export PATH="$JAVA_HOME/bin:$PATH"
 
-# Run all JVM unit & protocol integration tests
-./gradlew :core-model:test :core-mcap:test :protocol-foxglove:test :protocol-mavlink:test :protocol-zenoh:test :hardware-link:test
+# Run all JVM unit & protocol integration tests across all 9 library modules
+./gradlew :core-model:test :core-mcap:test :core-ai:test :core-lerobot:test :protocol-foxglove:test :protocol-mavlink:test :protocol-zenoh:test :hardware-link:test :hardware-servo:test
 
-# Build Android Debug APK
-./gradlew :app:assembleDebug
+# Build Android Debug APK, R8-minified Release APK, and Google Play AAB
+./gradlew :app:assembleDebug :app:assembleRelease :app:bundleRelease
+
+# Optional: generate a 4096-bit RSA upload keystore for Play Console
+./scripts/gen_release_keystore.sh
 ```
 
 ### Connect from PC

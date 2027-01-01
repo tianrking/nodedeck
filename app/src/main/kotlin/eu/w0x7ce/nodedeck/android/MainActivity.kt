@@ -34,6 +34,18 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { /* Permissions are checked dynamically by sensor & transport subsystems. */ }
 
+    private val onnxPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let { controller.importOnnxModel(it.toString()) } }
+
+    private val posePicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let { controller.importMediaPipePoseModel(it.toString()) } }
+
+    private val handPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let { controller.importMediaPipeHandModel(it.toString()) } }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -79,6 +91,11 @@ class MainActivity : ComponentActivity() {
                     state = uiState,
                     actions = controller,
                     onRequestLocationPermission = { requestOptionalLocationPermission() },
+                    onPickOnnxModel = { onnxPicker.launch(arrayOf("*/*")) },
+                    onPickPoseModel = { posePicker.launch(arrayOf("*/*")) },
+                    onPickHandModel = { handPicker.launch(arrayOf("*/*")) },
+                    onBuyMonthly = { controller.launchMonthlyPurchase(this@MainActivity) },
+                    onBuyLifetime = { controller.launchLifetimePurchase(this@MainActivity) },
                 )
             }
         }
