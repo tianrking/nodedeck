@@ -13,6 +13,7 @@ data class TopicSpec(
  */
 object TopicCatalog {
     const val CAMERA_RGB_COMPRESSED = "/camera/rgb/compressed"
+    const val CAMERA_RGB_H264 = "/camera/rgb/h264"
     const val CAMERA_RGB_INFO = "/camera/rgb/camera_info"
     const val CAMERA_DEPTH_RAW = "/camera/depth/image_raw"
     const val ARCORE_ODOM = "/arcore/odom"
@@ -29,6 +30,9 @@ object TopicCatalog {
     const val DEVICE_STATUS = "/device/status"
 
     const val VISION_DETECTIONS = "/vision/detections"
+    const val VISION_OBJECTS_3D = "/vision/objects_3d"
+    const val VISION_KEYPOINTS = "/vision/keypoints"
+    const val VISION_ARUCO = "/vision/aruco"
     const val CMD_VEL = "/cmd_vel"
     const val JOINT_COMMANDS = "/joint_commands"
     const val JOINT_STATES = "/joint_states"
@@ -44,12 +48,14 @@ object TopicCatalog {
     private const val QUAT_SCHEMA = """{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"w":{"type":"number"}}}"""
 
     const val SCHEMA_COMPRESSED_IMAGE = """{"type":"object","title":"foxglove.CompressedImage","properties":{"timestamp":$FOXGLOVE_TIME_SCHEMA,"frame_id":{"type":"string"},"data":{"type":"string","contentEncoding":"base64"},"format":{"type":"string"}}}"""
+    const val SCHEMA_COMPRESSED_VIDEO = """{"type":"object","title":"foxglove.CompressedVideo","properties":{"timestamp":$FOXGLOVE_TIME_SCHEMA,"frame_id":{"type":"string"},"data":{"type":"string","contentEncoding":"base64"},"format":{"type":"string"}}}"""
     const val SCHEMA_POSE_IN_FRAME = """{"type":"object","title":"foxglove.PoseInFrame","properties":{"timestamp":$FOXGLOVE_TIME_SCHEMA,"frame_id":{"type":"string"},"pose":{"type":"object","properties":{"position":$VEC3_SCHEMA,"orientation":$QUAT_SCHEMA}}}}"""
     const val SCHEMA_FRAME_TRANSFORMS = """{"type":"object","title":"foxglove.FrameTransforms","properties":{"transforms":{"type":"array","items":{"type":"object","properties":{"timestamp":$FOXGLOVE_TIME_SCHEMA,"parent_frame_id":{"type":"string"},"child_frame_id":{"type":"string"},"translation":$VEC3_SCHEMA,"rotation":$QUAT_SCHEMA}}}}}"""
     const val SCHEMA_GENERIC_OBJECT = """{"type":"object","additionalProperties":true}"""
 
     val allSpecs: Map<String, TopicSpec> = listOf(
         TopicSpec(CAMERA_RGB_COMPRESSED, "foxglove.CompressedImage", schemaJson = SCHEMA_COMPRESSED_IMAGE),
+        TopicSpec(CAMERA_RGB_H264, "foxglove.CompressedVideo", schemaJson = SCHEMA_COMPRESSED_VIDEO),
         TopicSpec(CAMERA_RGB_INFO, "nodedeck.CameraInfo", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(CAMERA_DEPTH_RAW, "nodedeck.DepthImage", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(ARCORE_POSE, "foxglove.PoseInFrame", schemaJson = SCHEMA_POSE_IN_FRAME),
@@ -64,6 +70,9 @@ object TopicCatalog {
         TopicSpec(ENV_BAROMETER, "nodedeck.Barometer", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(DEVICE_STATUS, "nodedeck.DeviceStatus", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(VISION_DETECTIONS, "nodedeck.Detections", schemaJson = SCHEMA_GENERIC_OBJECT),
+        TopicSpec(VISION_OBJECTS_3D, "nodedeck.Objects3D", schemaJson = SCHEMA_GENERIC_OBJECT),
+        TopicSpec(VISION_KEYPOINTS, "nodedeck.Keypoints", schemaJson = SCHEMA_GENERIC_OBJECT),
+        TopicSpec(VISION_ARUCO, "nodedeck.ArucoMarkers", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(CMD_VEL, "nodedeck.CmdVel", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(JOINT_COMMANDS, "nodedeck.JointCommand", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(JOINT_STATES, "nodedeck.JointState", schemaJson = SCHEMA_GENERIC_OBJECT),

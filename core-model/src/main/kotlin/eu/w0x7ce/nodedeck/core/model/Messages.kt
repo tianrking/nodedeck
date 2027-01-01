@@ -51,6 +51,17 @@ data class CompressedImageMsg(
 )
 
 @Serializable
+data class CompressedVideoMsg(
+    val timestamp: FoxgloveTime,
+    val frame_id: String = "camera_optical",
+    val data: String, // Base64 Annex-B H.264 access unit for foxglove.CompressedVideo
+    val format: String = "h264",
+    val width: Int = 0,
+    val height: Int = 0,
+    val is_keyframe: Boolean = false,
+)
+
+@Serializable
 data class CameraInfoMsg(
     val timestamp: FoxgloveTime,
     val frame_id: String = "camera_optical",
@@ -189,6 +200,62 @@ data class DetectionsMsg(
     val frame_id: String = "camera_optical",
     val infer_ms: Float,
     val detections: List<Detection2D>,
+)
+
+@Serializable
+data class Object3D(
+    val class_id: Int,
+    val label: String,
+    val score: Float,
+    val track_id: Int = -1,
+    val position_camera: Vec3,
+    val position_base: Vec3,
+    val position_world: Vec3? = null,
+    val depth_m: Double,
+)
+
+@Serializable
+data class Objects3DMsg(
+    val timestamp: FoxgloveTime,
+    val frame_id: String = "base_link",
+    val objects: List<Object3D>,
+)
+
+@Serializable
+data class Keypoint3D(
+    val index: Int,
+    val name: String = "",
+    val x: Float,
+    val y: Float,
+    val z: Float = 0f,
+    val visibility: Float = 1f,
+)
+
+@Serializable
+data class KeypointsMsg(
+    val timestamp: FoxgloveTime,
+    val frame_id: String = "camera_optical",
+    val kind: String = "pose_17", // "pose_17" or "hand_21"
+    val gesture: String = "NONE",
+    val infer_ms: Float = 0f,
+    val keypoints: List<Keypoint3D>,
+)
+
+@Serializable
+data class ArucoMarker(
+    val id: Int,
+    val dictionary: String = "DICT_4X4_50",
+    val marker_size_m: Double = 0.05,
+    val pose_camera: Pose3D,
+    val pose_base: Pose3D,
+    val corners_px: List<Float> = emptyList(), // 8 floats: x0,y0..x3,y3
+)
+
+@Serializable
+data class ArucoMarkersMsg(
+    val timestamp: FoxgloveTime,
+    val frame_id: String = "base_link",
+    val markers: List<ArucoMarker>,
 )
 
 @Serializable
