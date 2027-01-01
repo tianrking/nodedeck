@@ -64,6 +64,21 @@ class LanFileHttpServer(
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
+    @Volatile private var latestRawJpeg: ByteArray? = null
+    @Volatile private var latestRawSeq: Long = 0L
+    @Volatile private var latestAnnotatedJpeg: ByteArray? = null
+    @Volatile private var latestAnnotatedSeq: Long = 0L
+
+    fun updateRawJpegFrame(jpeg: ByteArray) {
+        latestRawJpeg = jpeg
+        latestRawSeq++
+    }
+
+    fun updateAnnotatedJpegFrame(jpeg: ByteArray) {
+        latestAnnotatedJpeg = jpeg
+        latestAnnotatedSeq++
+    }
+
     val port: Int
         get() = serverSocket?.localPort ?: configuredPort
 
@@ -199,9 +214,47 @@ class LanFileHttpServer(
                         serveFile(path.removePrefix("/files/"), output, headOnly)
                     }
 
+                    path == "/stream/raw.mjpg" -> {
+                        serveMjpegStream(output, annotated = false)
+                    }
+
+                    path == "/stream/annotated.mjpg" -> {
+                        serveMjpegStream(output, annotated = true)
+                    }
+
                     else -> {
                         writeTextResponse(output, 404, "Not Found", "text/plain; charset=utf-8", "Not Found", headOnly)
                     }
+                }
+            }
+        }
+    }
+
+    private fun serveMjpegStream(output: OutputStream, annotated: Boolean) {
+        val headers = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: multipart/x-mixed-replace; boundary=nodedeck\r\n" +
+            "Cache-Control: no-store, no-cache\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+        output.flush()
+        var lastSeq = -1L
+        while (_isRunning.value) {
+            val seq = if (annotated) latestAnnotatedSeq else latestRawSeq
+            val frame = if (annotated) latestAnnotatedJpeg else latestRawJpeg
+            if (frame != null && seq != lastSeq) {
+                lastSeq = seq
+                val partHeader = "--nodedeck\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.size}\r\n\r\n"
+                runCatching {
+                    output.write(partHeader.toByteArray(StandardCharsets.US_ASCII))
+                    output.write(frame)
+                    output.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
+                    output.flush()
+                }.onFailure { return }
+            } else {
+                try {
+                    Thread.sleep(35L)
+                } catch (_: InterruptedException) {
+                    return
                 }
             }
         }
@@ -306,7 +359,7 @@ class LanFileHttpServer(
     private fun renderIndexHtml(files: List<ServedFileInfo>, baseUrl: String): String {
         val totalBytes = files.sumOf { it.sizeBytes }
         val rows = if (files.isEmpty()) {
-            """<tr><td colspan="4" class="empty">No .mcap, .zip, .mp4, .parquet, or .json recordings found yet.</td></tr>"""
+            """<tr><td colspan="4" class="empty">Live streams: <a class="file-link" href="/stream/raw.mjpg">/stream/raw.mjpg</a> · <a class="file-link" href="/stream/annotated.mjpg">/stream/annotated.mjpg</a><br/>No .mcap, .zip, .mp4, .parquet, or .json recordings found yet.</td></tr>"""
         } else {
             files.joinToString("\n") { file ->
                 val escapedName = escapeHtml(file.name)

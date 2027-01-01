@@ -10,6 +10,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -91,6 +92,9 @@ class SensorHub(
     private var sensorHandler: Handler? = null
     private var telemetryJob: Job? = null
     private var hasGyroSensor: Boolean = false
+    @Volatile private var visibleSatellites: Int = 0
+    @Volatile private var usedSatellites: Int = 0
+    private var gnssStatusCallback: GnssStatus.Callback? = null
 
     // Latest sensor readings in REP-103 frame
     @Volatile private var latestAccel = Vec3()
@@ -258,41 +262,50 @@ class SensorHub(
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             if (!running.get() || !gnssEnabled) return
-            val tsNs = if (location.elapsedRealtimeNanos > 0L) {
-                location.elapsedRealtimeNanos
-            } else {
-                nodeBus.clock.nowBoottimeNs()
-            }
-            val vertAcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasVerticalAccuracy()) {
-                location.verticalAccuracyMeters
-            } else {
-                0f
-            }
-            val satellites = location.extras?.getInt("satellites", 0) ?: 0
-            val msg = GnssFixMsg(
-                timestamp = TimeSyncClock.toFoxgloveTime(tsNs),
-                frame_id = "gnss_link",
-                latitude = location.latitude,
-                longitude = location.longitude,
-                altitude = location.altitude,
-                horizontal_accuracy_m = location.accuracy,
-                vertical_accuracy_m = vertAcc,
-                speed_mps = location.speed,
-                bearing_deg = location.bearing,
-                satellites = satellites,
-            )
-            nodeBus.publishJson(
-                topic = TopicCatalog.GNSS_FIX,
-                serializer = GnssFixMsg.serializer(),
-                message = msg,
-                publishTimeNs = tsNs,
-            )
+            publishLocation(location)
         }
 
         @Deprecated("Deprecated in Java")
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
         override fun onProviderEnabled(provider: String) = Unit
         override fun onProviderDisabled(provider: String) = Unit
+    }
+
+    private fun publishLocation(location: Location) {
+        val tsNs = if (location.elapsedRealtimeNanos > 0L) {
+            location.elapsedRealtimeNanos
+        } else {
+            nodeBus.clock.nowBoottimeNs()
+        }
+        val vertAcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasVerticalAccuracy()) {
+            location.verticalAccuracyMeters
+        } else {
+            0f
+        }
+        val extraSats = location.extras?.getInt("satellites", 0) ?: 0
+        val satCount = when {
+            usedSatellites > 0 -> usedSatellites
+            visibleSatellites > 0 -> visibleSatellites
+            else -> extraSats
+        }
+        val msg = GnssFixMsg(
+            timestamp = TimeSyncClock.toFoxgloveTime(tsNs),
+            frame_id = "gnss_link",
+            latitude = location.latitude,
+            longitude = location.longitude,
+            altitude = location.altitude,
+            horizontal_accuracy_m = location.accuracy,
+            vertical_accuracy_m = vertAcc,
+            speed_mps = location.speed,
+            bearing_deg = location.bearing,
+            satellites = satCount,
+        )
+        nodeBus.publishJson(
+            topic = TopicCatalog.GNSS_FIX,
+            serializer = GnssFixMsg.serializer(),
+            message = msg,
+            publishTimeNs = tsNs,
+        )
     }
 
     fun start(
@@ -442,31 +455,58 @@ class SensorHub(
     @SuppressLint("MissingPermission")
     private fun registerGnssLocked() {
         val lm = locationManager ?: return
+        val handler = sensorHandler ?: return
         val looper = sensorThread?.looper ?: return
         val fineGranted = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.ACCESS_FINE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!fineGranted) return
+        val coarseGranted = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!fineGranted && !coarseGranted) return
 
+        // Register GnssStatus callback for real satellite count
+        if (fineGranted && gnssStatusCallback == null) {
+            val cb = object : GnssStatus.Callback() {
+                override fun onSatelliteStatusChanged(status: GnssStatus) {
+                    var used = 0
+                    val count = status.satelliteCount
+                    for (i in 0 until count) {
+                        if (status.usedInFix(i)) used++
+                    }
+                    visibleSatellites = count
+                    usedSatellites = used
+                }
+            }
+            runCatching {
+                lm.registerGnssStatusCallback(cb, handler)
+                gnssStatusCallback = cb
+            }
+        }
+
+        // Subscribe to ALL available providers (GPS + Network + Fused) so indoor & outdoor both emit fixes
         runCatching {
             val providers = lm.allProviders
-            if (providers.contains(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    500L,
-                    0f,
-                    locationListener,
-                    looper,
-                )
-            } else if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    1000L,
-                    0f,
-                    locationListener,
-                    looper,
-                )
+            if (fineGranted && providers.contains(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, locationListener, looper)
+            }
+            if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 0f, locationListener, looper)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && providers.contains(LocationManager.FUSED_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 500L, 0f, locationListener, looper)
+            }
+
+            // Immediately emit freshest last-known fix so subscribers don't wait for cold start
+            val lastBest = listOfNotNull(
+                if (fineGranted) runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull() else null,
+                runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull(),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull() else null,
+            ).maxByOrNull { it.time }
+            if (lastBest != null) {
+                publishLocation(lastBest)
             }
         }
     }
@@ -475,7 +515,13 @@ class SensorHub(
         runCatching {
             locationManager?.removeUpdates(locationListener)
         }
+        gnssStatusCallback?.let { cb ->
+            runCatching { locationManager?.unregisterGnssStatusCallback(cb) }
+        }
+        gnssStatusCallback = null
     }
+
+    fun readDeviceStatusSnapshot(): DeviceStatusMsg = collectDeviceStatus()
 
     private fun startDeviceTelemetryLoopLocked() {
         telemetryJob?.cancel()
@@ -518,10 +564,15 @@ class SensorHub(
         val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
         val batteryTempC = tempTenths / 10f
 
-        val currentUa = runCatching {
+        val currentRaw = runCatching {
             batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
         }.getOrDefault(0)
-        val currentMa = if (currentUa == Int.MIN_VALUE) 0 else currentUa / 1000
+        // Some Android OEMs report uA (thousands/millions), others report mA directly.
+        val currentMa = when {
+            currentRaw == Int.MIN_VALUE -> 0
+            kotlin.math.abs(currentRaw) >= 10_000 -> currentRaw / 1000
+            else -> currentRaw
+        }
 
         val thermalStatus = readThermalStatus()
         val wifiRssiDbm = readWifiRssiDbm()

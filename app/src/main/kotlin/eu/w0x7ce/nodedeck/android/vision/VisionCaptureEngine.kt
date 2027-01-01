@@ -94,6 +94,7 @@ class VisionCaptureEngine(
     private val nodeBus: NodeBus,
     private val onVisionFrame: ((VisionFramePacket) -> Unit)? = null,
     private val onH264FrameCount: ((Long) -> Unit)? = null,
+    private val onRawJpegFrame: ((ByteArray) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val mainExecutor = ContextCompat.getMainExecutor(appContext)
@@ -135,6 +136,7 @@ class VisionCaptureEngine(
 
     // Hardware H.264 encoder & optional MP4 muxer for LeRobot exports
     @Volatile var h264Enabled: Boolean = true
+    @Volatile var publishRawEnabled: Boolean = true
     private var h264Encoder: H264HardwareEncoder? = null
     private var h264FramesSent: Long = 0L
     private var pendingMp4File: File? = null
@@ -247,7 +249,7 @@ class VisionCaptureEngine(
         tsNs: Long,
         cameraInfo: CameraInfoMsg,
     ) {
-        if (h264Enabled) {
+        if (h264Enabled && publishRawEnabled) {
             val currentEnc = h264Encoder
             if (currentEnc == null || !currentEnc.isRunning) {
                 val enc = H264HardwareEncoder(
@@ -532,22 +534,25 @@ class VisionCaptureEngine(
                 rgbImage = frame.acquireCameraImage()
                 val nv21 = yuvImageToNv21(rgbImage)
                 if (nv21 != null) {
-                    val jpegBytes = nv21ToJpeg(nv21, rgbImage.width, rgbImage.height, JPEG_QUALITY)
-                    if (jpegBytes != null) {
-                        lastRgbPublishNs = tsNs
-                        nodeBus.publishJson(
-                            topic = TopicCatalog.CAMERA_RGB_COMPRESSED,
-                            serializer = CompressedImageMsg.serializer(),
-                            message = CompressedImageMsg(
-                                timestamp = foxTime,
-                                frame_id = "camera_optical",
-                                data = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
-                                format = "jpeg",
-                                width = rgbImage.width,
-                                height = rgbImage.height,
-                            ),
-                            publishTimeNs = tsNs,
-                        )
+                    lastRgbPublishNs = tsNs
+                    if (publishRawEnabled) {
+                        val jpegBytes = nv21ToJpeg(nv21, rgbImage.width, rgbImage.height, JPEG_QUALITY)
+                        if (jpegBytes != null) {
+                            onRawJpegFrame?.invoke(jpegBytes)
+                            nodeBus.publishJson(
+                                topic = TopicCatalog.CAMERA_RGB_COMPRESSED,
+                                serializer = CompressedImageMsg.serializer(),
+                                message = CompressedImageMsg(
+                                    timestamp = foxTime,
+                                    frame_id = "camera_optical",
+                                    data = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
+                                    format = "jpeg",
+                                    width = rgbImage.width,
+                                    height = rgbImage.height,
+                                ),
+                                publishTimeNs = tsNs,
+                            )
+                        }
                     }
                     val camInfo = lastCameraInfo ?: buildCameraXInfo(foxTime, rgbImage.width, rgbImage.height)
                     handleNv21ForH264AndAi(nv21, rgbImage.width, rgbImage.height, tsNs, camInfo)
@@ -757,22 +762,27 @@ class VisionCaptureEngine(
             lastRgbPublishNs = tsNs
 
             val nv21 = imageProxyToNv21(imageProxy) ?: return
-            val jpegBytes = nv21ToJpeg(nv21, imageProxy.width, imageProxy.height, JPEG_QUALITY) ?: return
             val foxTime = TimeSyncClock.toFoxgloveTime(tsNs)
 
-            nodeBus.publishJson(
-                topic = TopicCatalog.CAMERA_RGB_COMPRESSED,
-                serializer = CompressedImageMsg.serializer(),
-                message = CompressedImageMsg(
-                    timestamp = foxTime,
-                    frame_id = "camera_optical",
-                    data = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
-                    format = "jpeg",
-                    width = imageProxy.width,
-                    height = imageProxy.height,
-                ),
-                publishTimeNs = tsNs,
-            )
+            if (publishRawEnabled) {
+                val jpegBytes = nv21ToJpeg(nv21, imageProxy.width, imageProxy.height, JPEG_QUALITY)
+                if (jpegBytes != null) {
+                    onRawJpegFrame?.invoke(jpegBytes)
+                    nodeBus.publishJson(
+                        topic = TopicCatalog.CAMERA_RGB_COMPRESSED,
+                        serializer = CompressedImageMsg.serializer(),
+                        message = CompressedImageMsg(
+                            timestamp = foxTime,
+                            frame_id = "camera_optical",
+                            data = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
+                            format = "jpeg",
+                            width = imageProxy.width,
+                            height = imageProxy.height,
+                        ),
+                        publishTimeNs = tsNs,
+                    )
+                }
+            }
 
             val info = buildCameraXInfo(foxTime, imageProxy.width, imageProxy.height)
             lastCameraInfo = info

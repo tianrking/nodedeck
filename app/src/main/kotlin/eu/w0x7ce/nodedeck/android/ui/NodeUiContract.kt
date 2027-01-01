@@ -2,12 +2,16 @@ package eu.w0x7ce.nodedeck.android.ui
 
 import eu.w0x7ce.nodedeck.ai.ServoTargetMode
 import eu.w0x7ce.nodedeck.ai.VisualServoConfig
+import eu.w0x7ce.nodedeck.android.ai.ModelDownloadItemState
+import eu.w0x7ce.nodedeck.android.ai.ModelKind
 import eu.w0x7ce.nodedeck.android.billing.ProBillingState
 import eu.w0x7ce.nodedeck.core.bus.TopicStats
 import eu.w0x7ce.nodedeck.core.math.MountOrientation
 import eu.w0x7ce.nodedeck.core.model.ArucoMarkersMsg
+import eu.w0x7ce.nodedeck.core.model.BarometerMsg
 import eu.w0x7ce.nodedeck.core.model.DetectionsMsg
 import eu.w0x7ce.nodedeck.core.model.DeviceStatusMsg
+import eu.w0x7ce.nodedeck.core.model.GnssFixMsg
 import eu.w0x7ce.nodedeck.core.model.ImuRawMsg
 import eu.w0x7ce.nodedeck.core.model.KeypointsMsg
 import eu.w0x7ce.nodedeck.core.model.Objects3DMsg
@@ -44,13 +48,23 @@ data class NodeUiState(
     val visionMode: VisionBackendMode = VisionBackendMode.AUTO_ARCORE_FALLBACK,
     val activeVisionBackend: String = "Idle",
     val h264StreamEnabled: Boolean = true,
+    val publishRawStream: Boolean = true,
+    val publishAnnotatedStream: Boolean = true,
+    val rawJpegFramesSent: Long = 0L,
     val h264FramesSent: Long = 0L,
+    val annotatedJpegFramesSent: Long = 0L,
+    val annotatedH264FramesSent: Long = 0L,
     val latestImu: ImuRawMsg? = null,
     val latestOdom: OdometryMsg? = null,
+    val latestGnss: GnssFixMsg? = null,
+    val latestBaro: BarometerMsg? = null,
     val latestDeviceStatus: DeviceStatusMsg? = null,
     val topicStats: List<TopicStats> = emptyList(),
 
-    // Edge AI (ONNX YOLO / 3D Depth / MediaPipe / ArUco / Visual Servo)
+    // Edge AI (ONNX YOLO / 3D Depth / MediaPipe / ArUco / Visual Servo) + On-Demand Model Downloader
+    val modelCatalogStates: Map<String, ModelDownloadItemState> = emptyMap(),
+    val customModelDownloadStatus: String = "",
+    val customModelDownloadProgress: Float = 0f,
     val onnxEnabled: Boolean = false,
     val onnxUseNnapi: Boolean = false,
     val onnxModelStatus: String = "No .onnx model loaded",
@@ -137,8 +151,13 @@ interface NodeUiActions {
     fun setGnssEnabled(enabled: Boolean)
     fun setVisionMode(mode: VisionBackendMode)
     fun setH264StreamEnabled(enabled: Boolean)
+    fun setDualStreamPublishing(publishRaw: Boolean, publishAnnotated: Boolean)
 
-    // Edge AI & Visual Servo
+    // Edge AI, Model Downloader & Visual Servo
+    fun downloadCatalogModel(itemId: String)
+    fun cancelCatalogModelDownload(itemId: String)
+    fun deleteCatalogModel(itemId: String)
+    fun downloadCustomModelUrl(url: String, kind: ModelKind)
     fun setOnnxEnabled(enabled: Boolean, useNnapi: Boolean = false)
     fun importOnnxModel(uriString: String)
     fun setMediaPipeEnabled(poseEnabled: Boolean, handEnabled: Boolean)

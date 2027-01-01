@@ -16,6 +16,8 @@ import eu.w0x7ce.nodedeck.ai.FiducialMarkerDetector
 import eu.w0x7ce.nodedeck.ai.VisualServoConfig
 import eu.w0x7ce.nodedeck.ai.VisualServoController
 import eu.w0x7ce.nodedeck.android.ai.MediaPipeVisionEngine
+import eu.w0x7ce.nodedeck.android.ai.ModelDownloadManager
+import eu.w0x7ce.nodedeck.android.ai.ModelKind
 import eu.w0x7ce.nodedeck.android.ai.OnnxYoloEngine
 import eu.w0x7ce.nodedeck.android.billing.BillingProManager
 import eu.w0x7ce.nodedeck.android.hardware.AndroidBleNusTransport
@@ -24,6 +26,8 @@ import eu.w0x7ce.nodedeck.android.sensor.SensorHub
 import eu.w0x7ce.nodedeck.android.ui.NodeUiActions
 import eu.w0x7ce.nodedeck.android.ui.NodeUiState
 import eu.w0x7ce.nodedeck.android.ui.VisionBackendMode
+import eu.w0x7ce.nodedeck.android.vision.AnnotatedFrameRenderer
+import eu.w0x7ce.nodedeck.android.vision.H264HardwareEncoder
 import eu.w0x7ce.nodedeck.android.vision.VisionCaptureEngine
 import eu.w0x7ce.nodedeck.android.vision.VisionFramePacket
 import eu.w0x7ce.nodedeck.core.bus.NodeBus
@@ -32,12 +36,16 @@ import eu.w0x7ce.nodedeck.core.math.MountOrientation
 import eu.w0x7ce.nodedeck.core.math.Quaternion
 import eu.w0x7ce.nodedeck.core.math.Vec3
 import eu.w0x7ce.nodedeck.core.model.ArucoMarkersMsg
+import eu.w0x7ce.nodedeck.core.model.BarometerMsg
 import eu.w0x7ce.nodedeck.core.model.CameraInfoMsg
 import eu.w0x7ce.nodedeck.core.model.CmdVelMsg
+import eu.w0x7ce.nodedeck.core.model.CompressedImageMsg
+import eu.w0x7ce.nodedeck.core.model.CompressedVideoMsg
 import eu.w0x7ce.nodedeck.core.model.DetectionsMsg
 import eu.w0x7ce.nodedeck.core.model.DeviceStatusMsg
 import eu.w0x7ce.nodedeck.core.model.EpisodeMetaMsg
 import eu.w0x7ce.nodedeck.core.model.EpisodeStatus
+import eu.w0x7ce.nodedeck.core.model.GnssFixMsg
 import eu.w0x7ce.nodedeck.core.model.ImuRawMsg
 import eu.w0x7ce.nodedeck.core.model.JointStateMsg
 import eu.w0x7ce.nodedeck.core.model.JoyMsg
@@ -123,9 +131,10 @@ class NodeRuntimeController private constructor(
     val nodeBus: NodeBus = NodeBus(clock = clock)
     val sensorHub: SensorHub = SensorHub(appContext, nodeBus, recordingsDir)
 
-    // V1.5 Edge AI Engines
+    // V1.5 Edge AI Engines + On-Demand Model Downloader
     val onnxYoloEngine: OnnxYoloEngine = OnnxYoloEngine()
     val mediaPipeEngine: MediaPipeVisionEngine = MediaPipeVisionEngine(appContext)
+    val modelDownloader: ModelDownloadManager = ModelDownloadManager(appContext, modelsDir)
     val visualServoController: VisualServoController = VisualServoController()
 
     // V2.0 Bus Servo Manager, Multi-Phone Sync, and Play Billing Pro
@@ -136,12 +145,21 @@ class NodeRuntimeController private constructor(
     )
     val billingManager: BillingProManager = BillingProManager(appContext)
 
+    private val rawJpegFrameCounter = AtomicLong(0L)
     private val h264FrameCounter = AtomicLong(0L)
+    private val annotatedJpegFrameCounter = AtomicLong(0L)
+    private val annotatedH264FrameCounter = AtomicLong(0L)
+    private var annotatedH264Encoder: H264HardwareEncoder? = null
+
     val visionEngine: VisionCaptureEngine = VisionCaptureEngine(
         context = appContext,
         nodeBus = nodeBus,
         onVisionFrame = { pkt -> processVisionFrameForAi(pkt) },
         onH264FrameCount = { count -> h264FrameCounter.set(count) },
+        onRawJpegFrame = { jpeg ->
+            rawJpegFrameCounter.incrementAndGet()
+            lanHttpServer.updateRawJpegFrame(jpeg)
+        },
     )
 
     val foxgloveAdapter: FoxgloveProtocolAdapter = FoxgloveProtocolAdapter(
@@ -194,6 +212,8 @@ class NodeRuntimeController private constructor(
     // Latest high-rate messages sampled into UI at 4 Hz
     @Volatile private var latestImu: ImuRawMsg? = null
     @Volatile private var latestOdom: OdometryMsg? = null
+    @Volatile private var latestGnss: GnssFixMsg? = null
+    @Volatile private var latestBaro: BarometerMsg? = null
     @Volatile private var latestDeviceStatus: DeviceStatusMsg? = null
     @Volatile private var latestDetections: DetectionsMsg? = null
     @Volatile private var latestObjects3D: Objects3DMsg? = null
@@ -678,7 +698,80 @@ class NodeRuntimeController private constructor(
 
     override fun setH264StreamEnabled(enabled: Boolean) {
         visionEngine.h264Enabled = enabled
+        if (!enabled) {
+            annotatedH264Encoder?.stop()
+            annotatedH264Encoder = null
+        }
         _uiState.update { it.copy(h264StreamEnabled = enabled) }
+    }
+
+    override fun setDualStreamPublishing(publishRaw: Boolean, publishAnnotated: Boolean) {
+        visionEngine.publishRawEnabled = publishRaw
+        if (!publishAnnotated) {
+            annotatedH264Encoder?.stop()
+            annotatedH264Encoder = null
+        }
+        _uiState.update {
+            it.copy(
+                publishRawStream = publishRaw,
+                publishAnnotatedStream = publishAnnotated,
+            )
+        }
+    }
+
+    override fun downloadCatalogModel(itemId: String) {
+        val item = ModelDownloadManager.BUILT_IN_CATALOG.firstOrNull { it.id == itemId } ?: return
+        modelDownloader.downloadCatalogItem(item) { file, kind ->
+            autoLoadDownloadedModel(file, kind)
+        }
+    }
+
+    override fun cancelCatalogModelDownload(itemId: String) {
+        modelDownloader.cancelDownload(itemId)
+    }
+
+    override fun deleteCatalogModel(itemId: String) {
+        val item = ModelDownloadManager.BUILT_IN_CATALOG.firstOrNull { it.id == itemId } ?: return
+        modelDownloader.deleteCatalogItem(item)
+    }
+
+    override fun downloadCustomModelUrl(url: String, kind: ModelKind) {
+        modelDownloader.downloadCustomUrl(url, kind) { file, resolvedKind ->
+            autoLoadDownloadedModel(file, resolvedKind)
+        }
+    }
+
+    private fun autoLoadDownloadedModel(file: File, kind: ModelKind) {
+        when (kind) {
+            ModelKind.ONNX_YOLO -> {
+                val ok = onnxYoloEngine.loadModel(file, useNnapi = _uiState.value.onnxUseNnapi)
+                _uiState.update {
+                    it.copy(
+                        onnxEnabled = ok,
+                        onnxLoadedModelName = onnxYoloEngine.loadedModelName.value,
+                        onnxModelStatus = onnxYoloEngine.statusText.value,
+                    )
+                }
+            }
+            ModelKind.MEDIAPIPE_POSE -> {
+                val ok = mediaPipeEngine.loadPoseModel(file)
+                _uiState.update {
+                    it.copy(
+                        mediapipePoseEnabled = ok,
+                        mediapipeStatus = mediaPipeEngine.statusText.value,
+                    )
+                }
+            }
+            ModelKind.MEDIAPIPE_HAND -> {
+                val ok = mediaPipeEngine.loadHandModel(file)
+                _uiState.update {
+                    it.copy(
+                        mediapipeHandEnabled = ok,
+                        mediapipeStatus = mediaPipeEngine.statusText.value,
+                    )
+                }
+            }
+        }
     }
 
     override fun setOnnxEnabled(enabled: Boolean, useNnapi: Boolean) {
@@ -914,9 +1007,16 @@ class NodeRuntimeController private constructor(
 
     private fun processVisionFrameForAi(pkt: VisionFramePacket) {
         val state = _uiState.value
-        val needBitmap = (state.onnxEnabled && onnxYoloEngine.isModelLoaded) ||
+        val needAnnotated = state.publishAnnotatedStream
+        val needBitmap = needAnnotated ||
+            (state.onnxEnabled && onnxYoloEngine.isModelLoaded) ||
             (state.mediapipePoseEnabled && mediaPipeEngine.isPoseReady) ||
             (state.mediapipeHandEnabled && mediaPipeEngine.isHandReady)
+
+        var frameAruco: ArucoMarkersMsg? = null
+        var frameDets: DetectionsMsg? = null
+        var frameObj3d: Objects3DMsg? = null
+        var frameKeypoints: KeypointsMsg? = null
 
         // 1. ArUco / AprilTag marker detection directly on raw luma Y-plane (zero RGB conversion cost!)
         if (state.arucoEnabled) {
@@ -931,6 +1031,7 @@ class NodeRuntimeController private constructor(
                     markerSizeM = state.arucoMarkerSizeM,
                     timestamp = TimeSyncClock.toFoxgloveTime(pkt.timestampNs),
                 )
+                frameAruco = arucoMsg
                 if (arucoMsg.markers.isNotEmpty() || latestAruco?.markers?.isNotEmpty() == true) {
                     latestAruco = arucoMsg
                     nodeBus.publishJson(TopicCatalog.VISION_ARUCO, ArucoMarkersMsg.serializer(), arucoMsg, pkt.timestampNs)
@@ -941,11 +1042,11 @@ class NodeRuntimeController private constructor(
             }
         }
 
-        // 2. Bitmap-backed ONNX YOLO11 + Depth3D + MediaPipe
+        // 2. Bitmap-backed ONNX YOLO11 + Depth3D + MediaPipe + Annotated Dual-Stream Rendering
         if (needBitmap) {
             val baos = ByteArrayOutputStream()
             val ok = YuvImage(pkt.nv21, ImageFormat.NV21, pkt.width, pkt.height, null)
-                .compressToJpeg(Rect(0, 0, pkt.width, pkt.height), 85, baos)
+                .compressToJpeg(Rect(0, 0, pkt.width, pkt.height), 82, baos)
             val bitmap = if (ok) {
                 val bytes = baos.toByteArray()
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -956,6 +1057,7 @@ class NodeRuntimeController private constructor(
                     if (state.onnxEnabled && onnxYoloEngine.isModelLoaded) {
                         val dets = onnxYoloEngine.detect(bitmap, pkt.timestampNs)
                         if (dets != null) {
+                            frameDets = dets
                             latestDetections = dets
                             nodeBus.publishJson(TopicCatalog.VISION_DETECTIONS, DetectionsMsg.serializer(), dets, pkt.timestampNs)
 
@@ -971,6 +1073,7 @@ class NodeRuntimeController private constructor(
                                     rgbHeight = pkt.height,
                                     odom = pkt.odom,
                                 )
+                                frameObj3d = obj3d
                                 latestObjects3D = obj3d
                                 nodeBus.publishJson(TopicCatalog.VISION_OBJECTS_3D, Objects3DMsg.serializer(), obj3d, pkt.timestampNs)
                                 visualServoController.computeFromObjects3D(obj3d, pkt.timestampNs)?.let { emitServoCmd(it) }
@@ -982,14 +1085,93 @@ class NodeRuntimeController private constructor(
 
                     if (state.mediapipePoseEnabled && mediaPipeEngine.isPoseReady) {
                         mediaPipeEngine.detectPose(bitmap, pkt.timestampNs)?.let { kp ->
+                            frameKeypoints = kp
                             latestKeypoints = kp
                             nodeBus.publishJson(TopicCatalog.VISION_KEYPOINTS, KeypointsMsg.serializer(), kp, pkt.timestampNs)
                         }
                     }
                     if (state.mediapipeHandEnabled && mediaPipeEngine.isHandReady) {
                         mediaPipeEngine.detectHand(bitmap, pkt.timestampNs)?.let { kp ->
+                            frameKeypoints = kp
                             latestKeypoints = kp
                             nodeBus.publishJson(TopicCatalog.VISION_KEYPOINTS, KeypointsMsg.serializer(), kp, pkt.timestampNs)
+                        }
+                    }
+
+                    if (needAnnotated) {
+                        val dev = latestDeviceStatus
+                        val hud = buildString {
+                            append("NodeDeck AI")
+                            frameDets?.let { append(" | DET ${it.detections.size} (${String.format(Locale.US, "%.0fms", it.infer_ms)})") }
+                            frameAruco?.takeIf { it.markers.isNotEmpty() }?.let { append(" | TAG ${it.markers.size}") }
+                            dev?.let { append(" | BAT ${it.battery_pct}% ${String.format(Locale.US, "%.1f°C", it.battery_temp_c)}") }
+                        }
+                        val annotated = AnnotatedFrameRenderer.render(
+                            source = bitmap,
+                            detections = frameDets ?: latestDetections,
+                            objects3D = frameObj3d ?: latestObjects3D,
+                            keypoints = frameKeypoints ?: latestKeypoints,
+                            aruco = frameAruco ?: latestAruco,
+                            hudLine = hud,
+                            estopActive = nodeBus.estopActive.value,
+                        )
+                        try {
+                            val annJpeg = AnnotatedFrameRenderer.bitmapToJpeg(annotated, 72)
+                            annotatedJpegFrameCounter.incrementAndGet()
+                            lanHttpServer.updateAnnotatedJpegFrame(annJpeg)
+                            nodeBus.publishJson(
+                                topic = TopicCatalog.VISION_IMAGE_ANNOTATED,
+                                serializer = CompressedImageMsg.serializer(),
+                                message = CompressedImageMsg(
+                                    timestamp = TimeSyncClock.toFoxgloveTime(pkt.timestampNs),
+                                    frame_id = "camera_optical",
+                                    data = android.util.Base64.encodeToString(annJpeg, android.util.Base64.NO_WRAP),
+                                    format = "jpeg",
+                                    width = annotated.width,
+                                    height = annotated.height,
+                                ),
+                                publishTimeNs = pkt.timestampNs,
+                            )
+
+                            if (state.h264StreamEnabled) {
+                                var enc = annotatedH264Encoder
+                                if (enc == null || !enc.isRunning) {
+                                    enc = H264HardwareEncoder(
+                                        width = annotated.width,
+                                        height = annotated.height,
+                                        fps = 8,
+                                        bitrateBps = 1_500_000,
+                                    ) { frame ->
+                                        val b64 = android.util.Base64.encodeToString(frame.annexBBytes, android.util.Base64.NO_WRAP)
+                                        nodeBus.publishJson(
+                                            topic = TopicCatalog.VISION_VIDEO_ANNOTATED,
+                                            serializer = CompressedVideoMsg.serializer(),
+                                            message = CompressedVideoMsg(
+                                                timestamp = TimeSyncClock.toFoxgloveTime(frame.timestampNs),
+                                                frame_id = "camera_optical",
+                                                data = b64,
+                                                format = "h264",
+                                                width = frame.width,
+                                                height = frame.height,
+                                                is_keyframe = frame.isKeyFrame,
+                                            ),
+                                            publishTimeNs = frame.timestampNs,
+                                        )
+                                        annotatedH264FrameCounter.incrementAndGet()
+                                    }
+                                    if (enc.start()) {
+                                        annotatedH264Encoder = enc
+                                    }
+                                }
+                                annotatedH264Encoder?.encodeNv21(
+                                    AnnotatedFrameRenderer.bitmapToNv21(annotated),
+                                    annotated.width,
+                                    annotated.height,
+                                    pkt.timestampNs,
+                                )
+                            }
+                        } finally {
+                            annotated.recycle()
                         }
                     }
                 } finally {
@@ -1110,6 +1292,14 @@ class NodeRuntimeController private constructor(
 
                     TopicCatalog.DEVICE_STATUS -> {
                         (env.decoded as? DeviceStatusMsg)?.let { latestDeviceStatus = it }
+                    }
+
+                    TopicCatalog.GNSS_FIX -> {
+                        (env.decoded as? GnssFixMsg)?.let { latestGnss = it }
+                    }
+
+                    TopicCatalog.ENV_BAROMETER -> {
+                        (env.decoded as? BarometerMsg)?.let { latestBaro = it }
                     }
 
                     TopicCatalog.JOINT_STATES -> {
@@ -1246,16 +1436,29 @@ class NodeRuntimeController private constructor(
                 }
                 val leRobotCount = synchronized(leRobotLock) { leRobotRows.size }
 
+                // Keep battery/thermal/storage readable even before service starts
+                if (attachedLifecycleOwner == null && tick % 4 == 0) {
+                    latestDeviceStatus = sensorHub.readDeviceStatusSnapshot()
+                }
+
                 _uiState.update { state ->
                     state.copy(
                         serviceRunning = attachedLifecycleOwner != null,
                         localIp = currentIp,
                         estopActive = nodeBus.estopActive.value,
                         activeVisionBackend = visionEngine.activeBackend.value,
+                        rawJpegFramesSent = rawJpegFrameCounter.get(),
                         h264FramesSent = h264FrameCounter.get(),
+                        annotatedJpegFramesSent = annotatedJpegFrameCounter.get(),
+                        annotatedH264FramesSent = annotatedH264FrameCounter.get(),
                         latestImu = latestImu,
                         latestOdom = latestOdom,
+                        latestGnss = latestGnss,
+                        latestBaro = latestBaro,
                         latestDeviceStatus = latestDeviceStatus,
+                        modelCatalogStates = modelDownloader.states.value,
+                        customModelDownloadStatus = modelDownloader.customStatus.value,
+                        customModelDownloadProgress = modelDownloader.customProgress.value,
                         latestDetections = latestDetections,
                         latestObjects3D = latestObjects3D,
                         latestKeypoints = latestKeypoints,

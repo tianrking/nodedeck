@@ -768,6 +768,10 @@ private fun OverviewTab(
 
         // 2b. LeRobot v2.1 Export & Multi-Phone LAN Sync
         item {
+            DeviceAndGnssHealthCard(state = state)
+        }
+
+        item {
             LeRobotAndSyncCard(state = state, actions = actions)
         }
 

@@ -33,6 +33,8 @@ object TopicCatalog {
     const val VISION_OBJECTS_3D = "/vision/objects_3d"
     const val VISION_KEYPOINTS = "/vision/keypoints"
     const val VISION_ARUCO = "/vision/aruco"
+    const val VISION_IMAGE_ANNOTATED = "/vision/image_annotated/compressed"
+    const val VISION_VIDEO_ANNOTATED = "/vision/video_annotated/h264"
     const val CMD_VEL = "/cmd_vel"
     const val JOINT_COMMANDS = "/joint_commands"
     const val JOINT_STATES = "/joint_states"
@@ -73,6 +75,8 @@ object TopicCatalog {
         TopicSpec(VISION_OBJECTS_3D, "nodedeck.Objects3D", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(VISION_KEYPOINTS, "nodedeck.Keypoints", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(VISION_ARUCO, "nodedeck.ArucoMarkers", schemaJson = SCHEMA_GENERIC_OBJECT),
+        TopicSpec(VISION_IMAGE_ANNOTATED, "foxglove.CompressedImage", schemaJson = SCHEMA_COMPRESSED_IMAGE),
+        TopicSpec(VISION_VIDEO_ANNOTATED, "foxglove.CompressedVideo", schemaJson = SCHEMA_COMPRESSED_VIDEO),
         TopicSpec(CMD_VEL, "nodedeck.CmdVel", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(JOINT_COMMANDS, "nodedeck.JointCommand", schemaJson = SCHEMA_GENERIC_OBJECT),
         TopicSpec(JOINT_STATES, "nodedeck.JointState", schemaJson = SCHEMA_GENERIC_OBJECT),

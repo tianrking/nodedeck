@@ -20,14 +20,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -58,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.w0x7ce.nodedeck.BuildConfig
 import eu.w0x7ce.nodedeck.ai.ServoTargetMode
+import eu.w0x7ce.nodedeck.android.ai.ModelDownloadManager
+import eu.w0x7ce.nodedeck.android.ai.ModelKind
 import eu.w0x7ce.nodedeck.android.theme.NodeDeckColors
 import eu.w0x7ce.nodedeck.android.theme.NodeDeckMono
 import eu.w0x7ce.nodedeck.lerobot.CameraSyncRole
@@ -164,19 +170,159 @@ fun AiVisionTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Hardware H.264 + MP4
+        // Dual-Stream Publishing: Raw Image/Video + AI-Annotated Image/Video
         AdvCard(
-            title = "H.264 硬件编码与 MP4 录轨",
+            title = "双路图像与视频推流 (原始 + 识别叠加)",
             icon = Icons.Filled.Videocam,
-            badge = "${state.h264FramesSent} FR",
-            badgeColor = if (state.h264StreamEnabled) NodeDeckColors.RoboticsEmerald else NodeDeckColors.TextDim,
+            badge = if (state.publishRawStream || state.publishAnnotatedStream) "LIVE" else "OFF",
+            badgeColor = if (state.publishRawStream || state.publishAnnotatedStream) NodeDeckColors.RoboticsEmerald else NodeDeckColors.TextDim,
         ) {
             AdvSwitchRow(
-                title = "启用 MediaCodec H.264 硬编流",
-                subtitle = "发布 /camera/rgb/h264 (foxglove.CompressedVideo)，录包时同步写 .mp4",
+                title = "发布原始图像 / 视频",
+                subtitle = "/camera/rgb/compressed (JPEG) + /camera/rgb/h264",
+                checked = state.publishRawStream,
+                onCheckedChange = { actions.setDualStreamPublishing(it, state.publishAnnotatedStream) },
+            )
+            AdvSwitchRow(
+                title = "发布 AI 识别标注图像 / 视频",
+                subtitle = "/vision/image_annotated/compressed + /vision/video_annotated/h264",
+                checked = state.publishAnnotatedStream,
+                onCheckedChange = { actions.setDualStreamPublishing(state.publishRawStream, it) },
+            )
+            AdvSwitchRow(
+                title = "启用 MediaCodec H.264 硬件编码",
+                subtitle = "同时支持录包同步写 .mp4 (LeRobot v2.1 视频轨)",
                 checked = state.h264StreamEnabled,
                 onCheckedChange = { actions.setH264StreamEnabled(it) },
             )
+            HorizontalDivider(color = NodeDeckColors.CardBorder)
+            Text(
+                text = "RAW JPEG: ${state.rawJpegFramesSent}  ·  RAW H.264: ${state.h264FramesSent}\n" +
+                    "ANN JPEG: ${state.annotatedJpegFramesSent}  ·  ANN H.264: ${state.annotatedH264FramesSent}",
+                style = NodeDeckMono.Small,
+                color = NodeDeckColors.CyberTeal,
+            )
+            Text(
+                text = "浏览器实时预览:\n" +
+                    "http://${state.localIp}:${state.httpDownloadPort}/stream/raw.mjpg\n" +
+                    "http://${state.localIp}:${state.httpDownloadPort}/stream/annotated.mjpg",
+                style = NodeDeckMono.Small,
+                color = NodeDeckColors.TextSecondary,
+            )
+        }
+
+        // On-Demand In-App Model Downloader (No weights bundled in APK)
+        var customUrl by remember { mutableStateOf("") }
+        var customKind by remember { mutableStateOf(ModelKind.ONNX_YOLO) }
+        AdvCard(
+            title = "模型按需下载中心（免打包体积）",
+            icon = Icons.Filled.CloudDownload,
+            badge = "ON-DEMAND",
+            badgeColor = NodeDeckColors.CyberTeal,
+        ) {
+            Text(
+                "APK 不内置大模型权重以保持精简；点击即可在手机端按需下载官方开源模型并自动加载。",
+                fontSize = 11.sp,
+                color = NodeDeckColors.TextSecondary,
+            )
+            ModelDownloadManager.BUILT_IN_CATALOG.forEach { item ->
+                val st = state.modelCatalogStates[item.id]
+                HorizontalDivider(color = NodeDeckColors.CardBorder)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("${item.name} (${item.approxSizeMb})", color = NodeDeckColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(item.description, color = NodeDeckColors.TextSecondary, fontSize = 10.sp)
+                        }
+                        if (st?.downloading == true) {
+                            OutlinedButton(
+                                onClick = { actions.cancelCatalogModelDownload(item.id) },
+                                border = BorderStroke(1.dp, NodeDeckColors.EstopCrimson),
+                            ) { Text("取消", fontSize = 10.sp, color = NodeDeckColors.EstopCrimson) }
+                        } else if (st?.downloaded == true) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedButton(
+                                    onClick = { actions.downloadCatalogModel(item.id) },
+                                    border = BorderStroke(1.dp, NodeDeckColors.RoboticsEmerald),
+                                ) { Text("加载/重下", fontSize = 10.sp, color = NodeDeckColors.RoboticsEmerald) }
+                                OutlinedButton(
+                                    onClick = { actions.deleteCatalogModel(item.id) },
+                                    border = BorderStroke(1.dp, NodeDeckColors.CardBorder),
+                                ) { Icon(Icons.Filled.Delete, contentDescription = "删除", modifier = Modifier.size(14.dp), tint = NodeDeckColors.TextSecondary) }
+                            }
+                        } else {
+                            Button(
+                                onClick = { actions.downloadCatalogModel(item.id) },
+                                colors = ButtonDefaults.buttonColors(containerColor = NodeDeckColors.CyberTeal, contentColor = NodeDeckColors.PureBlack),
+                            ) { Text("下载", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    if (st?.downloading == true) {
+                        LinearProgressIndicator(
+                            progress = { st.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = NodeDeckColors.CyberTeal,
+                            trackColor = NodeDeckColors.CardBorder,
+                        )
+                    }
+                    if (!st?.error.isNullOrBlank()) {
+                        Text(st!!.error!!, style = NodeDeckMono.Small, color = NodeDeckColors.EstopCrimson)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = NodeDeckColors.CardBorder)
+            Text("自定义直链下载 (.onnx / .task)", color = NodeDeckColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ModelKind.entries.forEach { k ->
+                    FilterChip(
+                        selected = customKind == k,
+                        onClick = { customKind = k },
+                        label = { Text(k.label, fontSize = 10.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = NodeDeckColors.CyberTeal.copy(alpha = 0.22f),
+                            selectedLabelColor = NodeDeckColors.CyberTeal,
+                        ),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = customUrl,
+                onValueChange = { customUrl = it },
+                label = { Text("https://.../yolo11n.onnx", fontSize = 11.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = NodeDeckColors.CyberTeal,
+                    unfocusedBorderColor = NodeDeckColors.CardBorder,
+                    focusedTextColor = NodeDeckColors.TextPrimary,
+                    unfocusedTextColor = NodeDeckColors.TextPrimary,
+                ),
+            )
+            Button(
+                onClick = { actions.downloadCustomModelUrl(customUrl, customKind) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = NodeDeckColors.RoboticsEmerald, contentColor = NodeDeckColors.PureBlack),
+            ) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("从 URL 下载并自动加载", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            if (state.customModelDownloadProgress in 0.01f..0.99f) {
+                LinearProgressIndicator(
+                    progress = { state.customModelDownloadProgress },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = NodeDeckColors.RoboticsEmerald,
+                    trackColor = NodeDeckColors.CardBorder,
+                )
+            }
+            if (state.customModelDownloadStatus.isNotBlank()) {
+                Text(state.customModelDownloadStatus, style = NodeDeckMono.Small, color = NodeDeckColors.TextSecondary)
+            }
         }
 
         // ONNX Runtime Mobile (YOLO11n / v8n / Custom) + Depth 3D
@@ -593,6 +739,73 @@ fun LeRobotAndSyncCard(state: NodeUiState, actions: NodeUiActions) {
             ) {
                 Text("多机同步停止", fontSize = 11.sp, color = NodeDeckColors.EstopCrimson)
             }
+        }
+    }
+}
+
+// =============================================================================
+// 5. Reliable GNSS / Barometer / Battery Health Card (mounted in Overview tab)
+// =============================================================================
+
+@Composable
+fun DeviceAndGnssHealthCard(state: NodeUiState) {
+    val dev = state.latestDeviceStatus
+    val gnss = state.latestGnss
+    val baro = state.latestBaro
+
+    AdvCard(
+        title = "设备电量 / GPS / 气压实时遥测",
+        icon = Icons.Filled.SatelliteAlt,
+        badge = dev?.thermal_status ?: "READY",
+        badgeColor = when (dev?.thermal_status) {
+            "NONE", "LIGHT" -> NodeDeckColors.RoboticsEmerald
+            "MODERATE" -> NodeDeckColors.AmberWarning
+            "SEVERE", "CRITICAL", "EMERGENCY", "SHUTDOWN" -> NodeDeckColors.EstopCrimson
+            else -> NodeDeckColors.CyberTeal
+        },
+    ) {
+        if (dev != null) {
+            Text(
+                String.format(
+                    Locale.US,
+                    "电池: %d%% · %d mV · %d mA · %.1f°C\nWi-Fi: %d dBm · 可用存储: %d MB",
+                    dev.battery_pct, dev.voltage_mv, dev.current_ma, dev.battery_temp_c,
+                    dev.wifi_rssi_dbm, dev.free_storage_mb,
+                ),
+                style = NodeDeckMono.Small,
+                color = NodeDeckColors.TextPrimary,
+            )
+        } else {
+            Text("电池遥测采集中…", style = NodeDeckMono.Small, color = NodeDeckColors.TextSecondary)
+        }
+        HorizontalDivider(color = NodeDeckColors.CardBorder)
+        if (gnss != null) {
+            Text(
+                String.format(
+                    Locale.US,
+                    "GPS (/gnss/fix): %.6f, %.6f\n海拔: %.1fm · 精度: ±%.1fm · 卫星: %d 颗",
+                    gnss.latitude, gnss.longitude, gnss.altitude, gnss.horizontal_accuracy_m, gnss.satellites,
+                ),
+                style = NodeDeckMono.Small,
+                color = NodeDeckColors.RoboticsEmerald,
+            )
+        } else {
+            Text(
+                if (state.gnssEnabled) "GPS 已开启，等待定位（支持室内 Network/Fused 回退）…" else "GPS 默认关闭（可在「设置」打开 /gnss/fix）",
+                style = NodeDeckMono.Small,
+                color = NodeDeckColors.TextSecondary,
+            )
+        }
+        if (baro != null) {
+            Text(
+                String.format(
+                    Locale.US,
+                    "气压 (/env/barometer): %.2f hPa · 相对高度: %.2f m",
+                    baro.pressure_hpa, baro.relative_altitude_m,
+                ),
+                style = NodeDeckMono.Small,
+                color = NodeDeckColors.CyberTeal,
+            )
         }
     }
 }
