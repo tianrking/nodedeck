@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FTDI -->
+    <usb-device vendor-id="1027" />
+    <!-- Silicon Labs CP210x (ESP32 DevKit) -->
+    <usb-device vendor-id="4292" />
+    <!-- WCH CH340 / CH341 / CH9102 -->
+    <usb-device vendor-id="6790" />
+    <!-- Prolific PL2303 -->
+    <usb-device vendor-id="1659" />
+    <!-- Espressif Native USB JTAG / CDC (ESP32-S3 / C3 / C6) -->
+    <usb-device vendor-id="12346" />
+    <!-- STMicroelectronics Virtual COM Port (STM32) -->
+    <usb-device vendor-id="1155" />
+    <!-- Arduino -->
+    <usb-device vendor-id="9025" />
+    <!-- Pixhawk / PX4 / ArduPilot -->
+    <usb-device vendor-id="9900" />
+    <usb-device vendor-id="12642" />
+</resources>
